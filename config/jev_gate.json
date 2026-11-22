@@ -1,0 +1,24 @@
+{
+  "gate": "jev",
+  "model": "jev-1.14.0",
+  "variant": "post",
+  "rule": "answer if raw p_correct >= threshold, else escalate",
+  "threshold": 0.57,
+  "calibrated_cutoff": 0.6916,
+  "platt": {
+    "a": 2.071416729964235,
+    "b": 0.223946857666458,
+    "on_logit": true
+  },
+  "chosen_for": "escalate ~10% of dev",
+  "expected_on_test": {
+    "coverage": 0.8947368421052632,
+    "answered_accuracy": 0.983957219251337,
+    "errors_caught": 11,
+    "n_errors": 14,
+    "correct_escalated": 11
+  },
+  "operating_point": "budget:0.10",
+  "fit_on": "dev split only",
+  "created": "2026-11-22"
+}

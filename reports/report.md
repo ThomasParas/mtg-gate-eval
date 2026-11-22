@@ -1,6 +1,6 @@
 # MTG rules QA: abstention-gate bake-off — report
 
-Generated 2026-11-22 02:02 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
+Generated 2026-11-22 02:05 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
 
 ## Conclusion in plain language
 
@@ -198,7 +198,7 @@ Rule: answer when the raw score is at least the cut-off, otherwise escalate. Eac
 
 The choice trades wrong answers let through against correct answers sent to a human. Dev has few errors, so the chosen cut-off is itself uncertain; resampling dev moves it as follows (10th–90th percentile): 95% target 0.31–0.70; 97% target 0.49–0.73; 98% target 0.68–0.74; 99% target 0.70–0.81.
 
-*No setting chosen yet* (`mtg-gate threshold --choose …` writes one).
+**Chosen setting** (`config/jev_gate.json`): escalate ~10% of dev → raw cut-off 0.57 (calibrated 0.69). On test it answers 89% of questions at 98.4% accuracy, catches 11 of 14 wrong answers and escalates 11 correct ones.
 
 ## Dev vs test
 
