@@ -159,6 +159,13 @@ def cmd_label(args: argparse.Namespace) -> int:
     from mtg_gate.pipeline.record import load_records
     from mtg_gate.pipeline.run import RECORDS_DIR
 
+    _load_labels = load_labels
+    if args.split == "live":   # ignore labels for questions no longer in the live set
+        _live_ids = {i.id for i in load_items(split="live")}
+
+        def load_labels(split, model=JUDGE_MODEL):
+            return [l for l in _load_labels(split, model) if l.item_id in _live_ids]
+
     if args.audit:  # free: compare the human-filled CSV with the judge
         rep = audit(load_labels(args.split), args.split)
         if rep["n_graded"] == 0:

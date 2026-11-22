@@ -356,9 +356,13 @@ def review_entries(items: dict[str, EvalItem], recs: dict[str, PipelineRecord],
         out.append({
             "item_id": iid, "part": part, "question": it.question,
             "cards": _card_block(it.cards, cards),
-            "source_kind": "Official Wizards ruling" if src["kind"] == "ruling"
-                           else "Comprehensive Rules example",
-            "source": src["passage"], "gold": it.gold_answer,
+            "source_kind": {"ruling": "Official Wizards ruling",
+                            "judge_answer": "A judge's written answer (Cranial Insertion, "
+                                            f"{it.generator_meta.get('published', '2025')})"
+                            }.get(src["kind"], "Comprehensive Rules example"),
+            # live items: the official answer IS the source, so don't show it twice
+            "source": "" if src["passage"] == it.gold_answer else src["passage"],
+            "gold": it.gold_answer,
             "rules": [{"id": r, "text": rules[r].text} for r in cited if r in rules],
             "verdict": rec.draft.verdict, "explanation": rec.draft.explanation,
         })

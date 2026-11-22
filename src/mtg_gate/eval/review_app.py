@@ -204,7 +204,8 @@ function render(){
   cmp.append(block('Official answer','gold',[big(it.gold)]));
   cmp.append(block("Pipeline's answer",'',[big(it.verdict)]));
   box.append(cmp);
-  box.append(block('Official text this comes from — '+it.source_kind,'src',[el('pre','',it.source)]));
+  if(it.source) box.append(block('Official text this comes from — '+it.source_kind,'src',[el('pre','',it.source)]));
+  else box.append(el('div','lbl','Official answer source: '+it.source_kind));
   const more=el('div','card');
   const d1=el('details');d1.append(el('summary','',"Pipeline's reasoning (check it doesn't contradict the official text)"),
     el('pre','',it.explanation));d1.open=true;more.append(d1);
