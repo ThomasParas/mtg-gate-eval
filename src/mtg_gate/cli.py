@@ -604,6 +604,21 @@ def cmd_gate_log(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_live_fetch(args: argparse.Namespace) -> int:
+    """Fetch and parse recent Cranial Insertion articles (free; polite, cached)."""
+    from mtg_gate.eval import live_source as LS
+    print(f"Collecting ≥{args.want} questions from articles ≤{args.start} published since "
+          f"{args.since} (one request per {LS.DELAY_S:.0f}s; cached pages are not re-fetched)")
+    res = LS.collect(args.start, args.since, args.want, args.max_articles)
+    LS.write(res)
+    from collections import Counter
+    reasons = Counter(d["reason"] for d in res["dropped"])
+    print(f"Kept {len(res['kept'])} questions from {len(res['articles'])} articles -> {LS.QA_PATH}")
+    print("Dropped: " + (", ".join(f"{r} {n}" for r, n in reasons.most_common()) or "none")
+          + f" -> {LS.DROPPED_PATH}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from mtg_gate.eval.report import build_report
     path = build_report()
@@ -735,6 +750,14 @@ def main(argv: list[str] | None = None) -> int:
     gl.add_argument("--export-labels", default="", metavar="PATH",
                     help="write reviewed items as JSONL labels for the next eval")
     gl.set_defaults(func=cmd_gate_log)
+
+    lf = sub.add_parser("live-fetch", help="fetch + parse recent Cranial Insertion rules Q&As "
+                                           "into data/live/ (free, polite, cached)")
+    lf.add_argument("--start", type=int, default=4422, help="newest article id to start from")
+    lf.add_argument("--since", default="2024-01-01", help="oldest publication date to keep")
+    lf.add_argument("--want", type=int, default=230, help="stop after this many questions")
+    lf.add_argument("--max-articles", type=int, default=120)
+    lf.set_defaults(func=cmd_live_fetch)
 
     sub.add_parser("report", help="write reports/report.md and figures from cached results "
                                   "(free)").set_defaults(func=cmd_report)
