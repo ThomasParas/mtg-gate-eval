@@ -211,6 +211,29 @@ def write_items(items: list[EvalItem], path: Path = ITEMS_PATH) -> None:
             f.write(json.dumps(asdict(it), ensure_ascii=False) + "\n")
 
 
+def live_items() -> list[EvalItem]:
+    """The live split: judge-answered player questions (see eval/live_source.py). Nothing
+    is held out of the evidence; the judge's written answer is both the gold answer and
+    the authoritative source. tune/holdout membership is in generator_meta."""
+    import re
+
+    from mtg_gate.eval.live_source import SET_PATH
+    out = []
+    for l in SET_PATH.open():
+        r = json.loads(l)
+        out.append(EvalItem(
+            id=r["id"], question=r["question"], cards=r["cards"], gold_answer=r["reference"],
+            answer_type="free", gold_rules=sorted(set(re.findall(r"\b\d{3}\.\d+[a-z]?\b",
+                                                                  r["reference"]))),
+            topic=r["topic"], difficulty=0, source="live",
+            source_ref={"kind": "judge_answer", "passage": r["reference"]}, split="live",
+            generator_meta={"live_split": r["split"], "article": r["article"],
+                            "published": r["published"]}))
+    return out
+
+
 def load_items(path: Path = ITEMS_PATH, split: str | None = None) -> list[EvalItem]:
+    if split == "live":
+        return live_items()
     items = [EvalItem(**json.loads(l)) for l in path.open()]
     return [i for i in items if split is None or i.split == split]

@@ -35,7 +35,12 @@ OFF_TOPIC = re.compile(
     r"\b(tournament|judge call|penalt(y|ies)|game loss|warning|infraction|sideboard|"
     r"banned|ban list|legal in (standard|modern|pioneer|legacy|vintage|commander|pauper)|"
     r"deck ?(building|list)|decklist|proxy|proxies|sleeve|mulligan|companion|"
-    r"color identity|singleton|format)\b", re.I)
+    r"color identity|singleton|format|bleed(ing)?|in (japanese|chinese|korean|german|french)|"
+    r"foreign[- ]language)\b", re.I)
+MIN_QUESTION_CHARS = 40
+
+# Articles that are not rules Q&A (e.g. the farewell FAQ about the site itself).
+EXCLUDE_ARTICLES = {4422: "farewell FAQ about the site, not rules questions"}
 
 
 @dataclass
@@ -132,12 +137,19 @@ def parse(page: str, article: int) -> tuple[dict, list[QA], list[dict]]:
             reason = "question needs an image"
         elif OFF_TOPIC.search(q):
             reason = "tournament policy / format / deck building"
-        elif len(q) < 25 or len(a) < 15:
+        elif len(q) < MIN_QUESTION_CHARS or len(a) < 15:
             reason = "too short"
         if reason:
             dropped.append({"id": qid, "reason": reason})
             continue
         kept.append(QA(qid, article, pub, meta["title"], q, _cards(q_html), a, _cards(a_html)))
+    vocab = _cards(page)             # every card linked anywhere in the article (intro too)
+    for x in kept:                   # "Deadpool" in text, "Deadpool, Trading Card" linked earlier
+        for c in vocab:
+            short = c.split(",")[0].split(" // ")[0]
+            if c not in x.cards and len(short) >= 4 and re.search(
+                    rf"\b{re.escape(short)}\b", x.question):
+                x.cards.append(c)
     return meta, kept, dropped
 
 
@@ -154,7 +166,7 @@ def collect(start: int, since: str, want: int, max_articles: int = 80, client=No
             break
         page = fetch(a, client, raw_dir, delay)
         a -= 1
-        if not page or not is_english(page, a + 1):
+        if not page or not is_english(page, a + 1) or (a + 1) in EXCLUDE_ARTICLES:
             continue
         meta, k, d = parse(page, a + 1)
         if meta["published"] and meta["published"] < since:

@@ -99,3 +99,15 @@ def test_build_set_splits_by_article_and_filters_cards():
     n_tune = sum(r["split"] == "tune" for r in s)
     assert 0.35 < n_tune / len(s) < 0.65
     assert s == L.build_set(qs, n_articles=8, resolve=lambda c: c != "Grizzly Bears", seed=0)
+
+
+def test_plain_text_card_mention_uses_article_vocabulary():
+    p = page(20, blocks=[
+        (f"What does {card('Deadpool, Trading Card')} do when it enters the battlefield?", "It exchanges text boxes."),
+        ("Can I respond to Deadpool's ability by removing the other creature?", "Yes, then it does nothing."),
+        ("Judge, my opponent is bleeding on the table. What should we do here?", "Call a judge."),
+        ("Something something something layers", "Layers."),
+    ])
+    _, kept, dropped = L.parse(p, 20)
+    assert [k.cards for k in kept] == [["Deadpool, Trading Card"], ["Deadpool, Trading Card"]]
+    assert [d["reason"] for d in dropped] == ["tournament policy / format / deck building", "too short"]

@@ -196,7 +196,7 @@ def cmd_label(args: argparse.Namespace) -> int:
               f"{len(rep['disagreements'])} disagreements -> {rep['path']}")
         return 0
 
-    items = {i.id: i for i in load_items()}
+    items = {i.id: i for i in (load_items(split="live") if args.split == "live" else load_items())}
     recs = load_records(RECORDS_DIR / f"{args.split}.jsonl")
 
     if args.review_packet:  # free: self-contained packet for a human reviewer
@@ -619,6 +619,46 @@ def cmd_live_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_live_eval(args: argparse.Namespace) -> int:
+    """Draft, gate and label the live split (paid). Resumes; one cap for the whole run."""
+    from mtg_gate.eval import live_eval as LE
+    from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL
+    from mtg_gate.gates.jev import JEV_MODEL
+    from mtg_gate.llm import cost_usd
+
+    todo = LE.plan(args.limit)
+    if not todo.items:
+        print("No live items: run `mtg-gate live-fetch` and build the set first.")
+        return 1
+
+    def per(model, stage, guess):
+        v, basis = measured_per_call(model, stage)
+        return (v, basis) if v is not None else (guess, "static guess")
+    stages = [("draft", len(todo.draft), *per(args.model, "run-pipeline", cost_usd(args.model, 6000, 1500))),
+              ("jev", len(todo.score), *per(JEV_MODEL, "", cost_usd(JEV_MODEL, 3000, 20))),
+              (f"judge {JUDGE_MODEL}", len(todo.judge), *per(JUDGE_MODEL, "label", cost_usd(JUDGE_MODEL, 1500, 400))),
+              (f"judge {SECOND_JUDGE_MODEL}", len(todo.judge2),
+               *per(SECOND_JUDGE_MODEL, "label", cost_usd(SECOND_JUDGE_MODEL, 1500, 400)))]
+    est = sum(n * p for _, n, p, _ in stages)
+    print(f"Live split: {len(todo.items)} items. Still to do (cached work is skipped):")
+    for name, n, p, basis in stages:
+        print(f"  {name:38s} {n:4d} × ${p:.4f} ({basis}) = ${n * p:.4f}")
+    print(f"  estimate ≤ ${est:.4f} (cap ${args.max_cost:.2f})")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    from mtg_gate.llm import ledger_total, project_budget_usd
+    print(f"  spend guard: run cap ${args.max_cost:.2f}; project ${ledger_total():.2f} of "
+          f"${project_budget_usd():.2f} used")
+    res = LE.run(todo, args.max_cost, args.model, args.effort)
+    print(f"Spent ${res['total']:.4f} this run: "
+          + ", ".join(f"{k} ${v:.4f}" for k, v in res["spent"].items()))
+    if args.show:
+        print(LE.dump(LE.pilot_view([i.id for i in todo.items])))
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from mtg_gate.eval.report import build_report
     path = build_report()
@@ -675,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(func=cmd_run_pipeline)
 
     lb = sub.add_parser("label", help="LLM-judge correctness labels + human hand-check audit")
-    lb.add_argument("--split", default="dev", choices=["dev", "test"])
+    lb.add_argument("--split", default="dev", choices=["dev", "test", "live"])
     lb.add_argument("--export-handcheck", type=int, default=0, metavar="N",
                     help="write a seeded random sample of N judged items for a human (free)")
     lb.add_argument("--ids", default="", help="comma-separated item ids to judge (targeted check)")
@@ -693,7 +733,7 @@ def main(argv: list[str] | None = None) -> int:
     lb.set_defaults(func=cmd_label, model=JUDGE_MODEL)
 
     rg = sub.add_parser("run-gates", help="score gates and write the results table")
-    rg.add_argument("--split", default="dev", choices=["dev", "test"])
+    rg.add_argument("--split", default="dev", choices=["dev", "test", "live"])
     rg.add_argument("--gates", default=",".join(FREE_GATES),
                     help=f"comma list; free: {','.join(FREE_GATES)}; paid: {','.join(PAID_GATES)}")
     rg.add_argument("--variants", default="post,pre")
@@ -712,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rv = sub.add_parser("review", help="local page for the human judge audit (free); "
                                        "saves answers into review_<split>.csv")
-    rv.add_argument("--split", default="dev", choices=["dev", "test"])
+    rv.add_argument("--split", default="dev", choices=["dev", "test", "live"])
     rv.add_argument("--port", type=int, default=8765)
     rv.set_defaults(func=cmd_review)
 
@@ -758,6 +798,12 @@ def main(argv: list[str] | None = None) -> int:
     lf.add_argument("--want", type=int, default=230, help="stop after this many questions")
     lf.add_argument("--max-articles", type=int, default=120)
     lf.set_defaults(func=cmd_live_fetch)
+
+    le = sub.add_parser("live-eval", help="draft, Jev-score and judge the live split (paid; "
+                                         "resumes; one cap for all stages)")
+    le.add_argument("--show", action="store_true", help="print draft/gold/score/labels per item")
+    _llm_args(le)
+    le.set_defaults(func=cmd_live_eval, max_cost=0.25)
 
     sub.add_parser("report", help="write reports/report.md and figures from cached results "
                                   "(free)").set_defaults(func=cmd_report)

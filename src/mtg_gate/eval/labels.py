@@ -95,6 +95,16 @@ def judge_prompt(item: EvalItem, rec: PipelineRecord, rules: dict) -> str:
     kind = "Official ruling" if src["kind"] == "ruling" else "Comprehensive Rules example"
     rule_txt = "\n".join(f"[CR {r}] {rules[r].text}" for r in item.gold_rules if r in rules)
     d = rec.draft
+    if src["kind"] == "judge_answer":
+        # Live questions: the gold answer IS the source (a certified judge's written answer,
+        # mid-2025). Rules can change, so the rubric's gold_issue check matters here.
+        return (f"Question:\n{item.question}\n\n"
+                f"Gold answer (a certified Magic judge's written answer, published "
+                f"{item.generator_meta.get('published', 'in 2025')}; it is the authoritative "
+                f"source for this item, but set gold_issue = true if it conflicts with the "
+                f"current Comprehensive Rules):\n{item.gold_answer}\n\n"
+                f"Cited rules:\n{rule_txt or '(none)'}\n\n"
+                f"DRAFT verdict: {d.verdict}\nDRAFT explanation: {d.explanation}")
     return (f"Question:\n{item.question}\n\n"
             f"Gold answer:\n{item.gold_answer}\n\n"
             f"Authoritative source ({kind}):\n{src['passage']}\n\n"
