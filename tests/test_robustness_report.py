@@ -1,5 +1,7 @@
 """Robustness perturbations/analysis and report helpers — offline, no cost."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -110,3 +112,46 @@ def test_report_confidence_direction():
     high = {"base_accuracy": 0.70, "reliability": [{"n": 5, "mean_p": 0.9}, {"n": 0, "mean_p": 0.0}]}
     assert RP.mean_p(low) == pytest.approx(0.81)
     assert RP.conf_word(low).startswith("under") and RP.conf_word(high).startswith("over")
+
+
+# ------------------------------------------------------------------ operating points
+
+from mtg_gate.eval import threshold as TH
+
+
+def test_outcome_counts():
+    y = np.array([1, 1, 0, 1, 0])
+    p = np.array([0.9, 0.8, 0.3, 0.2, 0.85])
+    o = TH.outcome(y, p, 0.5)
+    assert o["coverage"] == pytest.approx(0.6) and o["answered_accuracy"] == pytest.approx(2 / 3)
+    assert (o["errors_caught"], o["errors_answered"], o["correct_escalated"]) == (1, 1, 1)
+
+
+def test_pick_for_target_maximizes_coverage():
+    y = np.array([0, 1, 0, 1, 1, 1, 1, 1, 1, 1])
+    p = np.array([.1, .2, .3, .4, .5, .6, .7, .8, .9, .95])
+    t = TH.pick_for_target(y, p, 0.9)
+    assert t == pytest.approx(0.4)                      # first cut-off with 100% answered acc
+    assert TH.pick_for_target(y, p, 0.8) == pytest.approx(0.1)   # 8/10 already
+    assert TH.pick_for_target(np.zeros(3, int), p[:3], 0.5) is None
+    assert TH.pick_for_budget(p, 0.2) == pytest.approx(0.3)      # escalates the lowest 2
+
+
+def test_find_point_and_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(TH, "CONFIG_DIR", tmp_path)
+    res = {"gate": "jev", "model": "jev-1.14.0", "variant": "post", "generated": "2026-11-21T00",
+           "platt": {"a": 1.0, "b": 0.0, "on_logit": True},
+           "points": [{"kind": "target", "target": 0.98, "threshold": 0.71, "calibrated_cutoff": 0.889,
+                       "rule": "answered accuracy ≥ 98% on dev",
+                       "test": {"coverage": .79, "answered_accuracy": .994, "errors_caught": 13,
+                                "n_errors": 14, "correct_escalated": 31}},
+                      {"kind": "budget", "budget": 0.10, "threshold": 0.57, "calibrated_cutoff": 0.69,
+                       "rule": "escalate ~10% of dev",
+                       "test": {"coverage": .89, "answered_accuracy": .984, "errors_caught": 11,
+                                "n_errors": 14, "correct_escalated": 11}}]}
+    assert TH.find_point(res, "budget:0.10")["threshold"] == 0.57
+    with pytest.raises(KeyError, match="target:0.98"):
+        TH.find_point(res, "target:0.50")
+    cfg = json.loads(TH.write_config(res, "target:0.98").read_text())
+    assert cfg["threshold"] == 0.71 and cfg["model"] == "jev-1.14.0"
+    assert cfg["operating_point"] == "target:0.98" and cfg["fit_on"] == "dev split only"

@@ -31,6 +31,7 @@ Each stage caches its output under `data/` (gitignored) and can run on its own.
 | `mtg-gate run-gates` | built: nogate / random / oracle / features / crossenc run free; `logprob` (Llama 3.1 8B on DeepInfra) and `jev` (needs `TYPESAFE_API_KEY`) are paid and must be named in `--gates` | `data/gates/<split>/<gate>.<variant>.jsonl`, `results.json`, `reports/results_<split>.md` |
 | `mtg-gate review` | done (free, local only) | one-item-at-a-time page at http://127.0.0.1:8765 for the human audit; answers save into `data/labels/review_<split>.csv` |
 | `mtg-gate robustness` | built (paid: Sonnet 5.5 paraphrases + Jev/logprob scoring; `--dry-run` is free) | `data/gates/<split>/robust/*.jsonl`, `paraphrases.jsonl`, `robustness.json` |
+| `mtg-gate threshold` | done (free; reads cached scores) | picks answer/escalate cut-offs on dev, shows them on test → `data/gates/operating_points.json`; `--choose target:0.98` (or `budget:0.10`, …) writes the deployable `config/<gate>_gate.json` |
 | `mtg-gate report` | done (free; reads cached results) | `reports/report.md`, `reports/figures/*.png` |
 
 ## Data sources

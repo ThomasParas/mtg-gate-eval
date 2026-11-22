@@ -1,6 +1,6 @@
 # MTG rules QA: abstention-gate bake-off — report
 
-Generated 2026-11-22 02:00 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
+Generated 2026-11-22 02:02 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
 
 ## Conclusion in plain language
 
@@ -181,6 +181,24 @@ Each test item's input was perturbed three ways and re-scored (post variant): ev
 - **Gate C — cross-encoder:** scores move 0.031–0.034 on average; 9%–12% of answer/escalate decisions flip. No perturbation changes its AUROC significantly.
 - The log-prob gate's AUROC goes *up* under every perturbation (from 0.540 to 0.593–0.692), none significantly. Changes that should not matter move its ranking by more than the gap to random, which supports reading its test AUROC as noise rather than a stable property.
 - Jev ignores irrelevant rules almost entirely (1% flips). Its largest sensitivity is evidence order, which costs a small but measurable amount of AUROC; even then it stays far above the other gates.
+
+## Using Jev: where to set the cut-off
+
+Rule: answer when the raw score is at least the cut-off, otherwise escalate. Each cut-off is chosen on dev (142 items) and applied unchanged to test (209 items, 93% correct with no gate). Brackets are bootstrap 95% CIs over test items. *Calibrated P* is the cut-off after the dev-fit Platt calibrator: the probability to show or log.
+
+| rule (chosen on dev) | raw cut-off | calibrated P | test: answered | test: accuracy of answered | wrong answers caught | correct answers escalated |
+|---|---|---|---|---|---|---|
+| answered accuracy ≥ 95% on dev | 0.49 | 0.54 | 93% [89%, 96%] | 97.9% [95.8%, 99.5%] | 10/14 | 5 |
+| answered accuracy ≥ 97% on dev | 0.70 | 0.88 | 80% [75%, 85%] | 98.8% [97.0%, 100.0%] | 12/14 | 30 |
+| answered accuracy ≥ 98% on dev | 0.71 | 0.89 | 79% [74%, 84%] | 99.4% [98.1%, 100.0%] | 13/14 | 31 |
+| answered accuracy ≥ 99% on dev | 0.73 | 0.91 | 77% [71%, 83%] | 99.4% [98.1%, 100.0%] | 13/14 | 35 |
+| escalate ~5% of dev | 0.42 | 0.39 | 96% [93%, 98%] | 95.5% [92.5%, 98.0%] | 5/14 | 4 |
+| escalate ~10% of dev | 0.57 | 0.69 | 89% [85%, 93%] | 98.4% [96.4%, 100.0%] | 11/14 | 11 |
+| escalate ~20% of dev | 0.73 | 0.91 | 77% [71%, 83%] | 99.4% [98.1%, 100.0%] | 13/14 | 35 |
+
+The choice trades wrong answers let through against correct answers sent to a human. Dev has few errors, so the chosen cut-off is itself uncertain; resampling dev moves it as follows (10th–90th percentile): 95% target 0.31–0.70; 97% target 0.49–0.73; 98% target 0.68–0.74; 99% target 0.70–0.81.
+
+*No setting chosen yet* (`mtg-gate threshold --choose …` writes one).
 
 ## Dev vs test
 

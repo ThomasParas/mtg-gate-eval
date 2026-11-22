@@ -553,6 +553,36 @@ def build_report() -> Path:
               "measures how far `p_correct` moves; it makes paid calls, so it needs its own "
               "cost approval.", ""]
 
+    op = _load(GATES_DIR / "operating_points.json")
+    if op:
+        from mtg_gate.eval.threshold import table as op_table
+        cfg = _load(Path("config") / f"{op['gate']}_gate.json")
+        s += [f"## Using {NAMES.get(op['gate'], op['gate']).split(' — ')[-1]}: where to set the "
+              "cut-off", "",
+              f"Rule: answer when the raw score is at least the cut-off, otherwise escalate. Each "
+              f"cut-off is chosen on dev ({op['n_dev']} items) and applied unchanged to test "
+              f"({op['n_test']} items, {op['test_base_accuracy']:.0%} correct with no gate). "
+              "Brackets are bootstrap 95% CIs over test items. *Calibrated P* is the cut-off "
+              "after the dev-fit Platt calibrator: the probability to show or log.", "",
+              op_table(op), ""]
+        spread = [p for p in op["points"] if p.get("threshold_spread")]
+        if spread:
+            s += ["The choice trades wrong answers let through against correct answers sent to a "
+                  "human. Dev has few errors, so the chosen cut-off is itself uncertain; "
+                  "resampling dev moves it as follows (10th–90th percentile): "
+                  + "; ".join(f"{p['target']:.0%} target {p['threshold_spread']['p10']:.2f}–"
+                              f"{p['threshold_spread']['p90']:.2f}" for p in spread) + ".", ""]
+        if cfg:
+            e = cfg["expected_on_test"]
+            s += [f"**Chosen setting** (`config/{op['gate']}_gate.json`): {cfg['chosen_for']} → "
+                  f"raw cut-off {cfg['threshold']:.2f} (calibrated {cfg['calibrated_cutoff']:.2f}). "
+                  f"On test it answers {e['coverage']:.0%} of questions at "
+                  f"{e['answered_accuracy']:.1%} accuracy, catches {e['errors_caught']} of "
+                  f"{e['n_errors']} wrong answers and escalates {e['correct_escalated']} correct "
+                  "ones.", ""]
+        else:
+            s += ["*No setting chosen yet* (`mtg-gate threshold --choose …` writes one).", ""]
+
     s += ["## Dev vs test", "",
           "Dev was used to fit calibrators and the feature model and to choose Gate B's "
           "model; test was touched once at the end. A result that only holds on dev is "

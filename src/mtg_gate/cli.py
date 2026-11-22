@@ -457,6 +457,19 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_threshold(args: argparse.Namespace) -> int:
+    from mtg_gate.eval.threshold import operating_points, table, write_config
+    res = operating_points(args.gate, args.variant)
+    print(f"{args.gate} ({res['model']}, {args.variant}): cut-offs chosen on dev "
+          f"(n={res['n_dev']}), outcomes on test (n={res['n_test']}, "
+          f"{res['test_base_accuracy']:.0%} correct with no gate)\n")
+    print(table(res))
+    print(f"\nWrote {res['path']}")
+    if args.choose:
+        print(f"Wrote {write_config(res, args.choose)} ({args.choose})")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from mtg_gate.eval.report import build_report
     path = build_report()
@@ -553,6 +566,15 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--split", default="dev", choices=["dev", "test"])
     rv.add_argument("--port", type=int, default=8765)
     rv.set_defaults(func=cmd_review)
+
+    th = sub.add_parser("threshold", help="pick answer/escalate cut-offs on dev and show what "
+                                          "they do on test (free)")
+    th.add_argument("--gate", default="jev")
+    th.add_argument("--variant", default="post", choices=["post", "pre"])
+    th.add_argument("--choose", default="", metavar="KEY",
+                    help="write config/<gate>_gate.json for this point, e.g. target:0.98 or "
+                         "budget:0.10")
+    th.set_defaults(func=cmd_threshold)
 
     sub.add_parser("report", help="write reports/report.md and figures from cached results "
                                   "(free)").set_defaults(func=cmd_report)
