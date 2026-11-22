@@ -1,0 +1,60 @@
+# mtg-gate-eval
+
+Evaluation harness comparing abstention gates for Magic: The Gathering rules
+question answering. A gate reads a rules question plus the pipeline's retrieved
+evidence (and optionally its draft answer) and outputs `P(answer is correct)`;
+the system answers above a threshold and escalates otherwise.
+
+Gates compared: **Jev** (TypeSafe AI decision model), a **small LLM with token
+log-probabilities**, and a **cross-encoder** with post-hoc calibration, plus
+random / oracle / no-gate baselines. See `../mtg-abstention-gate-experiment.md`
+for the full spec.
+
+## Setup
+
+```bash
+uv venv --python 3.13 && uv pip install -e ".[dev]"
+cp .env.example .env   # fill in keys; never commit .env
+```
+
+## Stages
+
+Each stage caches its output under `data/` (gitignored) and can run on its own.
+
+| Command | Status | Output |
+|---|---|---|
+| `mtg-gate fetch-data` | done | `data/raw/` downloads + `manifest.json`; `data/processed/{rules,cards}.jsonl`, `meta.json` |
+| `mtg-gate build-index` | done | `data/index/` (bge-small embeddings; BM25 rebuilt at load) |
+| `mtg-gate build-eval` | done (needs `ANTHROPIC_API_KEY`) | `data/eval/{candidates,items}.jsonl`, fallback set from Wizards rulings + CR examples |
+| `mtg-gate run-pipeline` | done (needs `ANTHROPIC_API_KEY`; `--no-generate` works offline) | `data/records/<split>.jsonl` |
+| `mtg-gate label` | built (judge needs `ANTHROPIC_API_KEY`; `--export-handcheck N` / `--audit` are free) | `data/labels/<split>.jsonl` (Opus 5.5 judge, `rubric-v1`), `handcheck_<split>.csv` (you fill `human_correct` y/n), `judge_audit_<split>.json` |
+| `mtg-gate run-gates` | built: nogate / random / oracle / features / crossenc run free; `logprob` (Llama 3.1 8B on DeepInfra) and `jev` (needs `TYPESAFE_API_KEY`) are paid and must be named in `--gates` | `data/gates/<split>/<gate>.<variant>.jsonl`, `results.json`, `reports/results_<split>.md` |
+| `mtg-gate review` | done (free, local only) | one-item-at-a-time page at http://127.0.0.1:8765 for the human audit; answers save into `data/labels/review_<split>.csv` |
+| `mtg-gate robustness` | built (paid: Sonnet 5.5 paraphrases + Jev/logprob scoring; `--dry-run` is free) | `data/gates/<split>/robust/*.jsonl`, `paraphrases.jsonl`, `robustness.json` |
+| `mtg-gate report` | done (free; reads cached results) | `reports/report.md`, `reports/figures/*.png` |
+
+## Data sources
+
+All data is downloaded at build time by script and never committed.
+
+- **Comprehensive Rules**: the official TXT from magic.wizards.com/en/rules.
+  The fetcher reads the current dated link off the rules page; the effective
+  date is recorded in `data/processed/meta.json` and on every rule chunk.
+- **Scryfall bulk data**: `oracle_cards` and `rulings`, downloaded from the
+  bulk-data API (no per-card scraping), with an identifying User-Agent as
+  Scryfall requests.
+
+## Tests
+
+```bash
+.venv/bin/pytest                 # unit tests (no network)
+.venv/bin/pytest -m network      # checks against downloaded data
+```
+
+## Disclaimer
+
+This is unofficial Fan Content permitted under the Wizards of the Coast Fan
+Content Policy. Not approved/endorsed by Wizards. Portions of the materials
+used are property of Wizards of the Coast. ©Wizards of the Coast LLC.
+Card data is provided by Scryfall; this project is not produced by or endorsed
+by Scryfall.

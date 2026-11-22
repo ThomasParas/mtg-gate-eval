@@ -1,0 +1,565 @@
+"""Command-line entry point. Each pipeline stage is a subcommand that caches to disk."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+
+def cmd_fetch_data(args: argparse.Namespace) -> int:
+    from mtg_gate.data import build_processed, fetch_all
+
+    manifest = fetch_all(force=args.force)
+    for name, e in manifest.items():
+        print(f"  {name:24s} version={e.version}  {e.bytes / 1e6:6.1f} MB  {e.path}")
+    meta = build_processed()
+    print(json.dumps(meta, indent=2))
+    return 0
+
+
+def cmd_build_index(args: argparse.Namespace) -> int:
+    from mtg_gate.pipeline.retrieve import build_index
+
+    print(json.dumps(build_index(), indent=2))
+    return 0
+
+
+def _budget(args, stage: str):
+    from mtg_gate.llm import Budget, ledger_total, project_budget_usd
+    total, cap = ledger_total(), project_budget_usd()
+    print(f"  spend guard: per-run cap ${args.max_cost:.2f}; project ${total:.2f} of ${cap:.2f} used")
+    return Budget(max_usd=args.max_cost, stage=stage)
+
+
+def cmd_spend(args: argparse.Namespace) -> int:
+    from mtg_gate.llm import ledger_summary
+    print(json.dumps(ledger_summary(), indent=2))
+    return 0
+
+
+MIN_MEASURED_CALLS = 5
+SAFETY_MARGIN = 1.25
+
+
+def measured_per_call(model: str, stage: str, ledger=None):
+    """Mean measured cost per call for (stage, model) from the spend ledger, plus a safety
+    margin, once at least MIN_MEASURED_CALLS exist; else (None, reason). Pilots feed this,
+    so the up-front estimate for a full run is based on real spend, not a static guess."""
+    from mtg_gate.llm import LEDGER_PATH
+    path = ledger or LEDGER_PATH
+    if not path.exists():
+        return None, "no ledger"
+    costs = [r["cost_usd"] for r in map(json.loads, path.open())
+             if r.get("model") == model and r.get("stage", "").startswith(stage)]
+    if len(costs) < MIN_MEASURED_CALLS:
+        return None, f"only {len(costs)} measured calls"
+    return SAFETY_MARGIN * sum(costs) / len(costs), \
+        f"measured mean of {len(costs)} calls ×{SAFETY_MARGIN}"
+
+
+def balanced_head(cands: list, n: int, key="kind") -> list:
+    """First n candidates, taken round-robin across kinds, so a --limit pilot covers
+    every source (the file stores all CR examples before all rulings). Within a kind the
+    order is kept, so a larger pilot is a superset of a smaller one and reuses its cache."""
+    get = key if callable(key) else (lambda c: getattr(c, key))
+    groups: dict[str, list] = {}
+    for c in cands:
+        groups.setdefault(get(c), []).append(c)
+    out, i = [], 0
+    while len(out) < n and any(i < len(g) for g in groups.values()):
+        out += [g[i] for g in groups.values() if i < len(g)]
+        i += 1
+    return out[:n]
+
+
+def _refuse_if_over(est: float, args) -> bool:
+    """True (refuse) when the up-front estimate already exceeds the per-run cap."""
+    if est > args.max_cost:
+        print(f"Refusing: estimate ${est:.2f} exceeds --max-cost ${args.max_cost:.2f}. "
+              f"Use --limit for a smaller pilot, or raise --max-cost deliberately.")
+        return True
+    return False
+
+
+def cmd_make_items(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from mtg_gate.eval.dataset import (CANDIDATES_PATH, ITEMS_PATH, convert, load_candidates,
+                                       sample_candidates, uncached, write_candidates,
+                                       write_items)
+    from mtg_gate.llm import cost_usd
+
+    if args.resample or not CANDIDATES_PATH.exists():
+        write_candidates(sample_candidates(args.n_rulings, args.n_examples))
+    cands = load_candidates()
+    if args.limit:
+        cands = balanced_head(cands, args.limit)
+    per, basis = measured_per_call(args.model, "build-eval")
+    if per is None:
+        per, basis = cost_usd(args.model, 700, 800), "static guess"
+    todo = len(uncached(cands, args.model, args.effort))
+    est = todo * per
+    print(f"Converting {len(cands)} candidates with {args.model}: {todo} uncached, "
+          f"est. ≤ ${est:.2f} (${per:.4f}/item, {basis})")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    budget = _budget(args, "build-eval")
+    items = convert(cands, budget, model=args.model, effort=args.effort)
+    write_items(items)
+    print(f"Wrote {len(items)} items to {ITEMS_PATH}  ({budget.summary()})")
+    print("  split:", dict(Counter(i.split for i in items)))
+    print("  source:", dict(Counter(i.source for i in items)))
+    print("  topic:", dict(Counter(i.topic for i in items).most_common()))
+    return 0
+
+
+def cmd_run_pipeline(args: argparse.Namespace) -> int:
+    from mtg_gate.eval.dataset import load_items
+    from mtg_gate.llm import cost_usd
+    from mtg_gate.pipeline.run import RECORDS_DIR, run
+
+    items = load_items(split=None if args.split == "all" else args.split)
+    if args.limit:
+        items = balanced_head(items, args.limit, key="source")
+    out = RECORDS_DIR / f"{args.split}{'' if args.generate else '.evidence'}.jsonl"
+    per, basis = measured_per_call(args.model, "run-pipeline")
+    if per is None:
+        per, basis = cost_usd(args.model, 6000, 1500), "static guess"
+    est = len(items) * per if args.generate else 0.0
+    print(f"Running pipeline on {len(items)} {args.split} items "
+          f"(generate={args.generate}, est. ≤ ${est:.2f} if none cached; "
+          f"${per:.4f}/item, {basis}) -> {out}")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    budget = _budget(args, f"run-pipeline:{args.split}")
+    recs = run(items, budget, out, generate=args.generate, k=args.k,
+               model=args.model, effort=args.effort)
+    n_cite = sum(len(r.draft.cited_rules) for r in recs if r.draft)
+    n_valid = sum(sum(r.draft.cited_rules_valid) for r in recs if r.draft)
+    print(f"Done: {len(recs)} records. {budget.summary()}")
+    if n_cite:
+        print(f"  citations resolving to real rule ids: {n_valid}/{n_cite}")
+    return 0
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from mtg_gate.eval.dataset import load_items
+    from mtg_gate.eval.labels import (HANDCHECK_MIN, JUDGE_MODEL, SECOND_JUDGE_MODEL,
+                                      audit, build_review_packet, compare_judges,
+                                      export_handcheck, judge, labels_path, load_labels,
+                                      merge_labels, write_labels)
+    from mtg_gate.llm import cost_usd
+    from mtg_gate.pipeline.record import load_records
+    from mtg_gate.pipeline.run import RECORDS_DIR
+
+    if args.audit:  # free: compare the human-filled CSV with the judge
+        rep = audit(load_labels(args.split), args.split)
+        if rep["n_graded"] == 0:
+            print("No graded rows yet: fill the human_correct column (y/n) in the hand-check CSV.")
+            return 1
+        lo, hi = rep["judge_error_rate_95ci"]
+        if rep["cant_tell_item_ids"]:
+            print(f"  {len(rep['cant_tell_item_ids'])} rows marked can't tell (excluded)")
+        cj = rep["cross_judge_review"]
+        if cj["n_graded"]:
+            print(f"  cross-judge disagreements reviewed: {cj['n_graded']}; human sided with "
+                  f"the primary judge on {cj['human_sided_with_primary']}")
+        print(f"Judge vs human on {rep['n_graded']} items: agreement {rep['agreement']:.0%}, "
+              f"judge error rate {rep['judge_error_rate']:.0%} (95% CI {lo:.0%}-{hi:.0%})")
+        if rep["ungraded_item_ids"]:
+            print(f"  {len(rep['ungraded_item_ids'])} rows still blank")
+        if not rep["meets_minimum"]:
+            print(f"  below the spec minimum of {HANDCHECK_MIN} graded items")
+        for d in rep["disagreements"]:
+            print(f"  disagree {d['item_id']}: human={d['human_correct']} judge={d['judge_correct']}")
+        print(f"  -> {rep['path']}")
+        return 0
+
+    second = args.second_model or SECOND_JUDGE_MODEL
+    if args.compare:  # free: primary vs second judge
+        if not labels_path(args.split, second).exists():
+            print(f"No labels from {second} yet: run `mtg-gate label --split {args.split} "
+                  f"--model {second}` first.")
+            return 1
+        rep = compare_judges(load_labels(args.split), load_labels(args.split, second), args.split)
+        print(f"{rep['judge_a']} vs {rep['judge_b']} on {rep['n_both_judged']} items: "
+              f"agreement {rep['agreement']:.0%}, Cohen's kappa "
+              f"{rep['cohens_kappa'] if rep['cohens_kappa'] is None else round(rep['cohens_kappa'], 2)}; "
+              f"incorrect {rep['a_incorrect']} vs {rep['b_incorrect']}; "
+              f"{len(rep['disagreements'])} disagreements -> {rep['path']}")
+        return 0
+
+    items = {i.id: i for i in load_items()}
+    recs = load_records(RECORDS_DIR / f"{args.split}.jsonl")
+
+    if args.review_packet:  # free: self-contained packet for a human reviewer
+        dis = []
+        if labels_path(args.split, second).exists():
+            dis = [d["item_id"] for d in compare_judges(
+                load_labels(args.split), load_labels(args.split, second),
+                args.split)["disagreements"]]
+        h, c, kept = build_review_packet(load_labels(args.split), items,
+                                         {r.item_id: r for r in recs}, args.split,
+                                         n_random=args.review_packet, disagree_ids=dis)
+        print(f"Wrote {h}\n  and {c}: {args.review_packet} random + {len(dis)} cross-judge "
+              f"disagreement items (kept {kept} answers already filled). Read the HTML, "
+              f"fill human_correct with y / n / ?, then run "
+              f"`mtg-gate label --split {args.split} --audit`.")
+        return 0
+
+    if args.export_handcheck:  # free: write the CSV a human fills in
+        p = export_handcheck(load_labels(args.split), items, {r.item_id: r for r in recs},
+                             args.split, args.export_handcheck)
+        print(f"Wrote {p}. Fill human_correct with y/n (and notes), then run "
+              f"`mtg-gate label --split {args.split} --audit`.")
+        return 0
+
+    if args.ids:
+        want = set(args.ids.split(","))
+        recs = [r for r in recs if r.item_id in want]
+        missing = want - {r.item_id for r in recs}
+        if missing:
+            print(f"Unknown item ids for {args.split}: {sorted(missing)}")
+            return 2
+    if args.limit:
+        recs = balanced_head(recs, args.limit, key=lambda r: items[r.item_id].source)
+    todo = [r for r in recs if r.draft is not None]
+    per, basis = measured_per_call(args.model, "label")
+    if per is None:
+        per, basis = cost_usd(args.model, 1200, 400), "static guess"
+    est = len(todo) * per
+    print(f"Judging {len(todo)} {args.split} drafts with {args.model} (est. ≤ ${est:.2f} if none "
+          f"cached; ${per:.4f}/item, {basis})")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    budget = _budget(args, f"label:{args.split}")
+    labels = judge(items, recs, args.split, budget, model=args.model, effort=args.effort)
+    path = write_labels(merge_labels(args.split, labels, args.model), args.split, args.model)
+    judged = [l for l in labels if l.status == "judged"]
+    n_ok = sum(l.correct for l in judged)
+    print(f"Wrote {len(labels)} labels to {path}  ({budget.summary()})")
+    print(f"  status: {dict(Counter(l.status for l in labels))}")
+    if judged:
+        print(f"  judged correct: {n_ok}/{len(judged)} ({n_ok/len(judged):.0%}); "
+              f"gold_issue flagged: {sum(bool(l.gold_issue) for l in judged)}; "
+              f"confidence: {dict(Counter(l.confidence for l in judged))}")
+    return 0
+
+
+FREE_GATES = ("nogate", "random", "oracle", "crossenc", "features")
+PAID_GATES = ("logprob", "jev")
+
+
+def cmd_run_gates(args: argparse.Namespace) -> int:
+    from mtg_gate.gates.baselines import NoGate, OracleGate, RandomGate
+    from mtg_gate.gates.run import (evaluate, labels_for, results_table, score_features,
+                                    score_records)
+    from mtg_gate.pipeline.record import load_records
+    from mtg_gate.pipeline.run import RECORDS_DIR
+
+    gates = [g.strip() for g in args.gates.split(",") if g.strip()]
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    unknown = set(gates) - set(FREE_GATES) - set(PAID_GATES)
+    if unknown:
+        print(f"Unknown gates: {sorted(unknown)}. Free: {FREE_GATES}; paid: {PAID_GATES}")
+        return 2
+    rec_path = RECORDS_DIR / f"{args.split}.jsonl"
+    if not rec_path.exists():
+        print(f"No pipeline records for {args.split}: run `mtg-gate run-pipeline --split "
+              f"{args.split}` first.")
+        return 1
+    lab = labels_for(args.split)
+    recs = [r for r in load_records(rec_path) if r.draft is not None]
+    if args.limit:
+        from mtg_gate.eval.dataset import load_items
+        src = {i.id: i.source for i in load_items()}
+        recs = balanced_head(recs, args.limit, key=lambda r: src[r.item_id])
+    paid = [g for g in gates if g in PAID_GATES]
+    budget = None
+    if paid:
+        from mtg_gate.gates.jev import JevGate
+        from mtg_gate.gates.logprob import LogprobGate
+        from mtg_gate.llm import cost_usd
+        make = {"logprob": LogprobGate, "jev": JevGate}
+        est = 0.0
+        for g in paid:
+            kw = {"model": args.logprob_model} if g == "logprob" and args.logprob_model else {}
+            make[g] = (lambda f, kw: lambda v, b: f(v, b, **kw))(make[g], kw)
+            probe = make[g]("post", None)
+            todo = probe.calls_per_item * sum(not make[g](v, None).is_cached(r)
+                                              for v in variants for r in recs)
+            per, basis = measured_per_call(probe.model, f"run-gates:{g}")
+            if per is None:
+                per, basis = cost_usd(probe.model, 2500, 1), "static guess (2.5k input tokens)"
+            est += todo * per
+            print(f"  {g} ({probe.model}): {todo} uncached calls, ${per:.5f}/call ({basis}) "
+                  f"-> ≤ ${todo * per:.3f}")
+        print(f"Paid gates estimate: ≤ ${est:.3f} (cap ${args.max_cost:.2f})")
+        if args.dry_run:
+            return 0
+        if _refuse_if_over(est, args):
+            return 3
+    elif args.dry_run:
+        print("No paid gates selected: free run.")
+        return 0
+    by_split = {args.split: recs}
+    if "features" in gates and args.split != "dev":
+        by_split["dev"] = [r for r in load_records(RECORDS_DIR / "dev.jsonl") if r.draft]
+    elif "features" in gates:
+        by_split["dev"] = recs
+    budgets: dict = {}
+    print(f"Scoring {len(recs)} {args.split} records ({len(lab)} labelled) with "
+          f"{gates} x {variants}")
+    for g in gates:
+        for v in variants:
+            if g == "features":
+                score_features(by_split, args.split, v)
+                continue
+            gate = {"nogate": NoGate, "random": RandomGate,
+                    "oracle": lambda: OracleGate(lab)}.get(g)
+            if g == "crossenc":
+                from mtg_gate.gates.crossenc import CrossEncoderGate
+                gate = lambda v=v: CrossEncoderGate(v)
+            if g in PAID_GATES:
+                if g not in budgets:   # one budget per gate, shared by its variants
+                    budgets[g] = _budget(args, f"run-gates:{g}:{args.split}")
+                budget = budgets[g]
+                gate = lambda v=v, g=g, b=budget: make[g](v, b)
+            target = [r for r in recs if r.item_id in lab] if g == "oracle" else recs
+            on_item = None
+            if g in PAID_GATES:
+                on_item = lambda n, row, b=budget, t=len(target): b.item_done(
+                    paid=not row.raw.get("cached", True), remaining=t - n)
+            score_records(gate(), target, args.split, v, on_item=on_item)
+            print(f"  scored {g}.{v}" + (f"  ({budget.summary()})" if g in PAID_GATES else ""))
+    # Table covers every gate scored on this split so far, not only this run's gates.
+    from mtg_gate.gates.base import GATES_DIR
+    present = sorted({f.name.split(".")[0] for f in (GATES_DIR / args.split).glob("*.*.jsonl")})
+    order = [g for g in FREE_GATES + PAID_GATES if g in present]
+    res = evaluate(args.split, order, ["post", "pre"])
+    table = results_table(res)
+    from pathlib import Path
+    out = Path("reports") / f"results_{args.split}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(table)
+    print(table)
+    print(f"Wrote {out} and {res['path']}")
+    return 0
+
+
+ROBUST_GATES = ("crossenc", "logprob", "jev")
+
+
+def cmd_robustness(args: argparse.Namespace) -> int:
+    from mtg_gate.eval import robustness as RB
+    from mtg_gate.gates.run import labels_for, score_records
+    from mtg_gate.llm import Budget, cost_usd
+    from mtg_gate.pipeline.record import load_records
+    from mtg_gate.pipeline.run import RECORDS_DIR
+
+    gates = [g.strip() for g in args.gates.split(",") if g.strip()]
+    perts = [p.strip() for p in args.perturbations.split(",") if p.strip()]
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    bad = (set(gates) - set(ROBUST_GATES)) | (set(perts) - set(RB.PERTURBATIONS))
+    if bad:
+        print(f"Unknown gates/perturbations: {sorted(bad)}. Gates: {ROBUST_GATES}; "
+              f"perturbations: {RB.PERTURBATIONS}")
+        return 2
+    lab = labels_for(args.split)
+    recs = [r for r in load_records(RECORDS_DIR / f"{args.split}.jsonl")
+            if r.draft is not None and r.item_id in lab]
+    if args.limit:
+        from mtg_gate.eval.dataset import load_items
+        src = {i.id: i.source for i in load_items()}
+        recs = balanced_head(recs, args.limit, key=lambda r: src[r.item_id])
+
+    # ---- up-front estimate (paraphrase calls + paid gate calls on every perturbation)
+    from mtg_gate.gates.jev import JevGate
+    from mtg_gate.gates.logprob import LogprobGate
+    make = {"jev": JevGate, "logprob": LogprobGate}
+    est, lines = 0.0, []
+    pool = RB.load_rule_pool()
+    if "paraphrase" in perts:
+        todo = sum(not RB.paraphrase_cached(r.question) for r in recs)
+        per, basis = measured_per_call(RB.PARA_MODEL, "robustness")
+        if per is None:
+            per, basis = cost_usd(RB.PARA_MODEL, 500, 400), "static guess (500 in / 400 out)"
+        est += todo * per
+        lines.append(f"  paraphrase ({RB.PARA_MODEL}): {todo} uncached calls, ${per:.5f}/call "
+                     f"({basis}) -> ≤ ${todo * per:.3f}")
+    for g in [g for g in gates if g in make]:
+        probe = make[g]("post", None)
+        per, basis = measured_per_call(probe.model, f"run-gates:{g}")
+        if per is None:
+            per, basis = cost_usd(probe.model, 2500, 1), "static guess"
+        n = 0
+        for pt in perts:
+            # paraphrased records are unknown until generated: count them all as uncached
+            base = recs if pt == "paraphrase" else RB.perturb_all(recs, pt, pool=pool)
+            for v in variants:
+                gate = make[g](v, None)
+                n += probe.calls_per_item * (len(base) if pt == "paraphrase"
+                                             else sum(not gate.is_cached(r) for r in base))
+        est += n * per
+        lines.append(f"  {g} ({probe.model}): ≤ {n} uncached calls, ${per:.5f}/call ({basis}) "
+                     f"-> ≤ ${n * per:.3f}")
+    print(f"Robustness on {len(recs)} {args.split} items: gates {gates} x {perts} x {variants}")
+    print("\n".join(lines) if lines else "  no paid calls")
+    print(f"Estimate: ≤ ${est:.3f} (cap ${args.max_cost:.2f})")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+
+    budget = _budget(args, f"robustness:{args.split}")
+    for pt in perts:
+        base = RB.perturb_all(recs, pt, budget=budget, pool=pool)
+        if pt == "paraphrase":
+            RB.write_paraphrases(args.split, base)
+            print(f"  paraphrased {len(base)}/{len(recs)} questions  ({budget.summary()})")
+        for g in gates:
+            for v in variants:
+                if g == "crossenc":
+                    from mtg_gate.gates.crossenc import CrossEncoderGate
+                    inner = CrossEncoderGate(v)
+                else:
+                    inner = make[g](v, budget)
+                score_records(RB.Renamed(inner, RB.robust_gate_name(g, pt)), base, args.split, v)
+                print(f"  scored {g}.{v} under {pt}  ({budget.summary()})")
+    res = RB.summarize(args.split, gates, perts, variants, lab)
+    for k, r in res["results"].items():
+        flip = f"{r['flip_rate']:.0%}" if "flip_rate" in r else "–"
+        ac = r["auroc_change"]
+        print(f"  {k}: mean|Δp| {r['mean_abs_delta']:.3f} "
+              f"[{r['mean_abs_delta_ci'][0]:.3f}, {r['mean_abs_delta_ci'][1]:.3f}], "
+              f"flips {flip}, ΔAUROC {ac['diff']:+.3f} [{ac['ci'][0]:+.3f}, {ac['ci'][1]:+.3f}]")
+    print(f"Wrote {res['path']}")
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    from mtg_gate.eval.labels import review_csv_path
+    from mtg_gate.eval.review_app import serve
+    if not review_csv_path(args.split).exists():
+        print(f"No review packet for {args.split}: run `mtg-gate label --split {args.split} "
+              f"--review-packet 30` first.")
+        return 1
+    serve(args.split, args.port)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from mtg_gate.eval.report import build_report
+    path = build_report()
+    print(f"Wrote {path}")
+    return 0
+
+
+def _not_yet(stage: str):
+    def run(_: argparse.Namespace) -> int:
+        print(f"`{stage}` is not implemented yet (see spec milestones).", file=sys.stderr)
+        return 2
+    return run
+
+
+def _llm_args(p: argparse.ArgumentParser) -> None:
+    from mtg_gate.llm import DEFAULT_MODEL
+    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
+    p.add_argument("--max-cost", type=float, default=5.0, help="per-run USD cap; refuses up front if the estimate is higher")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--dry-run", action="store_true", help="print the cost estimate and exit")
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Progress lines must reach a redirected log as they happen (background runs are
+    # watched by tailing the log), not when the process exits.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    p = argparse.ArgumentParser(prog="mtg-gate")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    f = sub.add_parser("fetch-data", help="download CR + Scryfall bulk data and parse them")
+    f.add_argument("--force", action="store_true", help="re-download even if cached")
+    f.set_defaults(func=cmd_fetch_data)
+
+    sub.add_parser("spend", help="show the project spend ledger").set_defaults(func=cmd_spend)
+
+    sub.add_parser("build-index", help="embed rule chunks for hybrid retrieval").set_defaults(
+        func=cmd_build_index)
+
+    e = sub.add_parser("build-eval", help="build the fallback eval set (rulings + CR examples)")
+    e.add_argument("--n-rulings", type=int, default=240)
+    e.add_argument("--n-examples", type=int, default=120)
+    e.add_argument("--resample", action="store_true")
+    _llm_args(e)
+    e.set_defaults(func=cmd_make_items)
+
+    r = sub.add_parser("run-pipeline", help="resolve cards, retrieve rules, generate answers")
+    r.add_argument("--split", default="dev", choices=["dev", "test", "all"])
+    r.add_argument("-k", type=int, default=8)
+    r.add_argument("--no-generate", dest="generate", action="store_false",
+                   help="evidence only (no API calls)")
+    _llm_args(r)
+    r.set_defaults(func=cmd_run_pipeline)
+
+    lb = sub.add_parser("label", help="LLM-judge correctness labels + human hand-check audit")
+    lb.add_argument("--split", default="dev", choices=["dev", "test"])
+    lb.add_argument("--export-handcheck", type=int, default=0, metavar="N",
+                    help="write a seeded random sample of N judged items for a human (free)")
+    lb.add_argument("--ids", default="", help="comma-separated item ids to judge (targeted check)")
+    lb.add_argument("--audit", action="store_true",
+                    help="compare the filled hand-check CSV with the judge (free)")
+    lb.add_argument("--review-packet", type=int, default=0, metavar="N",
+                    help="write review_<split>.html/.csv: N random items + cross-judge "
+                         "disagreements, with card and rule text (free)")
+    lb.add_argument("--compare", action="store_true",
+                    help="agreement between the primary and the second judge (free)")
+    lb.add_argument("--second-model", default="",
+                    help="second judge for --compare / --review-packet (default DeepSeek V4 Pro)")
+    _llm_args(lb)
+    from mtg_gate.eval.labels import JUDGE_MODEL
+    lb.set_defaults(func=cmd_label, model=JUDGE_MODEL)
+
+    rg = sub.add_parser("run-gates", help="score gates and write the results table")
+    rg.add_argument("--split", default="dev", choices=["dev", "test"])
+    rg.add_argument("--gates", default=",".join(FREE_GATES),
+                    help=f"comma list; free: {','.join(FREE_GATES)}; paid: {','.join(PAID_GATES)}")
+    rg.add_argument("--variants", default="post,pre")
+    rg.add_argument("--logprob-model", default="",
+                    help="DeepInfra model for Gate B (must return top_logprobs)")
+    _llm_args(rg)
+    rg.set_defaults(func=cmd_run_gates)
+
+    rb = sub.add_parser("robustness", help="perturb gate inputs and measure how p_correct moves")
+    rb.add_argument("--split", default="test", choices=["dev", "test"])
+    rb.add_argument("--gates", default=",".join(ROBUST_GATES))
+    rb.add_argument("--perturbations", default="reorder,distractor,paraphrase")
+    rb.add_argument("--variants", default="post")
+    _llm_args(rb)
+    rb.set_defaults(func=cmd_robustness)
+
+    rv = sub.add_parser("review", help="local page for the human judge audit (free); "
+                                       "saves answers into review_<split>.csv")
+    rv.add_argument("--split", default="dev", choices=["dev", "test"])
+    rv.add_argument("--port", type=int, default=8765)
+    rv.set_defaults(func=cmd_review)
+
+    sub.add_parser("report", help="write reports/report.md and figures from cached results "
+                                  "(free)").set_defaults(func=cmd_report)
+
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
