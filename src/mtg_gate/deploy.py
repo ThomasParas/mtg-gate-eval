@@ -162,6 +162,12 @@ def summarize(log: Path = LOG_PATH, reviews: Path = REVIEWS_PATH) -> dict:
                 "correct": sum(g is True for g in got), "cant_tell": sum(g is None for g in got)}
 
     ve, vs = verdicts(esc), verdicts(spot)
+    # Answered questions reviewed outside the random sample (someone noticed them). Real
+    # leaks, but a biased sample, so they are listed and kept out of the leak rate.
+    other = [d for d in ds if d["decision"] == "answer" and not d["spot_check"]]
+    vo = verdicts(other)
+    known_leaks = [d["item_id"] for d in other
+                   if d["item_id"] in rev and rev[d["item_id"]]["draft_correct"] is False]
     judged = vs["wrong"] + vs["correct"]
     pending = [d["item_id"] for d in ds if d["needs_review"] and d["item_id"] not in rev]
     labels = [{"item_id": i, "question": dec[i]["question"], "verdict": dec[i]["verdict"],
@@ -172,6 +178,7 @@ def summarize(log: Path = LOG_PATH, reviews: Path = REVIEWS_PATH) -> dict:
             "escalation_rate": len(esc) / n if n else None,
             "escalation_reasons": reasons, "n_spot_checks": len(spot),
             "escalations_reviewed": ve, "spot_checks_reviewed": vs,
+            "other_answered_reviewed": vo, "known_leaks": known_leaks,
             "leak_rate": vs["wrong"] / judged if judged else None,
             "leak_rate_95ci": list(wilson(vs["wrong"], judged)) if judged else None,
             "pending_review": pending, "new_labels": labels,

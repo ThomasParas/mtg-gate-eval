@@ -578,6 +578,11 @@ def cmd_gate_log(args: argparse.Namespace) -> int:
             f"{s['leak_rate_95ci'][1]:.0%}]")
     print(f"  spot checks of answered questions: {v['reviewed']}/{s['n_spot_checks']} reviewed, "
           f"{v['wrong']} wrong{leak}")
+    o = s["other_answered_reviewed"]
+    if o["reviewed"]:
+        print(f"  other answered questions reviewed: {o['reviewed']}, {o['wrong']} wrong "
+              f"(not random, so not in the leak rate)"
+              + (f": {', '.join(s['known_leaks'])}" if s["known_leaks"] else ""))
     print(f"  awaiting review: {len(s['pending_review'])}"
           + (f" ({', '.join(s['pending_review'][:5])}{' …' if len(s['pending_review']) > 5 else ''})"
              if s["pending_review"] else ""))

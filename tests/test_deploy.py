@@ -98,6 +98,7 @@ def test_log_reviews_and_summary(tmp_path):
     assert s["spot_checks_reviewed"]["wrong"] == 1 and s["n_spot_checks"] == 2
     assert s["leak_rate"] == 1.0                          # 1 of 1 reviewed spot checks
     assert s["pending_review"] == ["d"]
+    assert s["known_leaks"] == [] and s["other_answered_reviewed"]["reviewed"] == 0
     labels = {l["item_id"]: l for l in s["new_labels"]}
     assert labels["c"]["draft_correct"] is False and labels["c"]["notes"] == "wrong layer"
     assert set(labels) == {"a", "b", "c"}
@@ -116,3 +117,12 @@ def test_cached_score_logs_zero_cost():
             return GateResult(0.9, 1.0, 0.0002, {"model": "jev-1.14.0", "cached": True})
     assert D.DeployedGate(CFG, Cached()).decide(_rec())["cost_usd"] == 0.0
     assert D.DeployedGate(CFG, FakeGate()).decide(_rec())["cost_usd"] == 0.0001
+
+
+def test_noticed_leak_listed_but_not_in_rate(tmp_path):
+    log, rev = tmp_path / "log.jsonl", tmp_path / "rev.jsonl"
+    D.log_decision(D.DeployedGate(CFG, FakeGate(p=0.66), spot_rate=0.0).decide(_rec("q")), log)
+    D.record_review("q", "n", path=rev, log=log)
+    s = D.summarize(log, rev)
+    assert s["known_leaks"] == ["q"] and s["other_answered_reviewed"]["wrong"] == 1
+    assert s["leak_rate"] is None and len(s["new_labels"]) == 1
