@@ -32,6 +32,8 @@ Each stage caches its output under `data/` (gitignored) and can run on its own.
 | `mtg-gate review` | done (free, local only) | one-item-at-a-time page at http://127.0.0.1:8765 for the human audit; answers save into `data/labels/review_<split>.csv` |
 | `mtg-gate robustness` | built (paid: Sonnet 5.5 paraphrases + Jev/logprob scoring; `--dry-run` is free) | `data/gates/<split>/robust/*.jsonl`, `paraphrases.jsonl`, `robustness.json` |
 | `mtg-gate threshold` | done (free; reads cached scores) | picks answer/escalate cut-offs on dev, shows them on test → `data/gates/operating_points.json`; `--choose target:0.98` (or `budget:0.10`, …) writes the deployable `config/<gate>_gate.json` |
+| `mtg-gate gate` | done (paid: Jev on uncached records, plus a drafted answer for `--question`; `--dry-run` is free; default cap $0.50) | answer or escalate with `config/jev_gate.json`; every decision appended to `data/decisions/log.jsonl`. Escalates on no draft, gate error, or a provider model other than the pinned one; flags ~2% of answered questions for a spot check |
+| `mtg-gate gate-log` | done (free) | summary of logged decisions; `--review ID --answer y/n/?` records a human verdict in `data/decisions/reviews.jsonl`; `--export-labels PATH` writes reviewed items as new eval labels |
 | `mtg-gate report` | done (free; reads cached results) | `reports/report.md`, `reports/figures/*.png` |
 
 ## Data sources

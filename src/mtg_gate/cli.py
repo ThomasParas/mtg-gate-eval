@@ -470,6 +470,128 @@ def cmd_threshold(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gate(args: argparse.Namespace) -> int:
+    """Answer-or-escalate with the deployed gate; every decision is logged."""
+    import hashlib
+    from pathlib import Path
+
+    from mtg_gate.deploy import LOG_PATH, DeployedGate, log_decision
+    from mtg_gate.gates.jev import JevGate
+    from mtg_gate.llm import cost_usd
+    from mtg_gate.pipeline.record import load_records
+    from mtg_gate.pipeline.run import RECORDS_DIR
+
+    cfg_path = Path(args.config)
+    if not cfg_path.exists():
+        print(f"No gate config at {cfg_path}; run `mtg-gate threshold --choose …` first.")
+        return 1
+    cfg = json.loads(cfg_path.read_text())
+    log = Path(args.log) if args.log else LOG_PATH
+    per_jev, basis = measured_per_call(cfg["model"], "")
+    if per_jev is None:
+        per_jev, basis = cost_usd(cfg["model"], 3000, 20), "static guess"
+    item = recs = None
+    if args.question:
+        from mtg_gate.eval.dataset import EvalItem
+        qid = "q-" + hashlib.sha256(args.question.strip().encode()).hexdigest()[:10]
+        item = EvalItem(id=qid, question=args.question.strip(),
+                        cards=[c.strip() for c in args.cards.split(";") if c.strip()],
+                        gold_answer="", answer_type="", gold_rules=[], topic="", difficulty=0,
+                        source="live", source_ref={"kind": "none", "passage": ""}, split="live",
+                        generator_meta={})
+        per_gen, gbasis = measured_per_call(args.model, "run-pipeline")
+        if per_gen is None:
+            per_gen, gbasis = cost_usd(args.model, 6000, 1500), "static guess"
+        est = per_gen + per_jev
+        print(f"Gating 1 new question: draft answer (${per_gen:.4f}, {gbasis}) + {cfg['gate']} "
+              f"(${per_jev:.4f}, {basis}) = est. ≤ ${est:.4f}")
+    else:
+        path = Path(args.records) if args.records else RECORDS_DIR / f"{args.split}.jsonl"
+        recs = load_records(path)
+        if args.limit:
+            recs = recs[:args.limit]
+        probe = JevGate(cfg["variant"], None, model=cfg["model"])
+        n_new = sum(1 for r in recs if r.draft and not probe.is_cached(r))
+        est = n_new * per_jev
+        print(f"Gating {len(recs)} records from {path}: {n_new} not cached × ${per_jev:.4f} "
+              f"({basis}) = est. ≤ ${est:.4f}")
+    print(f"  config {cfg_path}: {cfg['operating_point']}, answer if raw p ≥ {cfg['threshold']}; "
+          f"log -> {log}")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    budget = _budget(args, "gate")
+    dg = DeployedGate.load(budget, cfg_path)
+    if item is not None:
+        from mtg_gate.pipeline.run import Pipeline
+        pipe = Pipeline(model=args.model, effort=args.effort)
+        recs = [pipe.answer(pipe.evidence(item), budget)]
+    counts = {"answer": 0, "escalate": 0}
+    for rec in recs:
+        d = dg.decide(rec)
+        log_decision(d, log)
+        counts[d["decision"]] += 1
+        p = "  p=n/a      " if d["p_raw"] is None else f"  p={d['p_raw']:.2f} (cal {d['p_calibrated']:.2f})"
+        flag = "  [spot check]" if d["spot_check"] else ""
+        print(f"{d['decision'].upper():9s}{p}  {d['item_id']}  {d['reason']}{flag}")
+        if item is not None:
+            if d["decision"] == "answer":
+                print(f"\n{rec.draft.verdict}\n{rec.draft.explanation}")
+            else:
+                print("\nEscalated to a human"
+                      + (f" (draft was: {rec.draft.verdict})" if rec.draft else "") + ".")
+    print(f"\n{counts['answer']} answered, {counts['escalate']} escalated. {budget.summary()}")
+    return 0
+
+
+def cmd_gate_log(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from mtg_gate.deploy import LOG_PATH, REVIEWS_PATH, record_review, summarize
+    log = Path(args.log) if args.log else LOG_PATH
+    reviews = Path(args.reviews) if args.reviews else REVIEWS_PATH
+    if args.review:
+        try:
+            record_review(args.review, args.answer, args.notes, path=reviews, log=log)
+        except (KeyError, ValueError) as e:
+            print(f"Not recorded: {e}")
+            return 1
+        print(f"Recorded review of {args.review}: {args.answer}")
+    s = summarize(log, reviews)
+    if not s["n_decisions"]:
+        print(f"No decisions logged in {log}.")
+        return 0
+    rate = s["escalation_rate"]
+    print(f"{s['n_decisions']} questions gated: {s['n_answered']} answered, "
+          f"{s['n_escalated']} escalated ({rate:.0%}; test predicted ~11%). "
+          f"Gate cost ${s['cost_usd']:.4f}.")
+    if s["escalation_reasons"]:
+        print("  escalation reasons: " + ", ".join(f"{k} {v}" for k, v in
+                                                   s["escalation_reasons"].items()))
+    e, v = s["escalations_reviewed"], s["spot_checks_reviewed"]
+    print(f"  escalations reviewed: {e['reviewed']}/{s['n_escalated']} "
+          f"({e['wrong']} wrong drafts caught, {e['correct']} correct sent needlessly, "
+          f"{e['cant_tell']} can't tell)")
+    leak = ("" if s["leak_rate"] is None else
+            f"; leak rate {s['leak_rate']:.0%} [{s['leak_rate_95ci'][0]:.0%}, "
+            f"{s['leak_rate_95ci'][1]:.0%}]")
+    print(f"  spot checks of answered questions: {v['reviewed']}/{s['n_spot_checks']} reviewed, "
+          f"{v['wrong']} wrong{leak}")
+    print(f"  awaiting review: {len(s['pending_review'])}"
+          + (f" ({', '.join(s['pending_review'][:5])}{' …' if len(s['pending_review']) > 5 else ''})"
+             if s["pending_review"] else ""))
+    print(f"  new labels from reviews: {len(s['new_labels'])}")
+    if len(s["config_shas"]) > 1:
+        print(f"  note: log mixes {len(s['config_shas'])} gate configs {s['config_shas']}")
+    if args.export_labels:
+        out = Path(args.export_labels)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("".join(json.dumps(l, ensure_ascii=False) + "\n" for l in s["new_labels"]))
+        print(f"Wrote {len(s['new_labels'])} labels to {out}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from mtg_gate.eval.report import build_report
     path = build_report()
@@ -575,6 +697,30 @@ def main(argv: list[str] | None = None) -> int:
                     help="write config/<gate>_gate.json for this point, e.g. target:0.98 or "
                          "budget:0.10")
     th.set_defaults(func=cmd_threshold)
+
+    ga = sub.add_parser("gate", help="answer or escalate with the deployed gate (paid: Jev on "
+                                     "uncached records; a new --question also drafts an answer)")
+    ga.add_argument("--config", default="config/jev_gate.json")
+    src = ga.add_mutually_exclusive_group()
+    src.add_argument("--question", default="", help="a new player question")
+    src.add_argument("--records", default="", help="pipeline records JSONL to gate")
+    ga.add_argument("--cards", default="", help="card names for --question, ';'-separated")
+    ga.add_argument("--split", default="dev", choices=["dev", "test"],
+                    help="gate data/records/<split>.jsonl when neither --question nor --records")
+    ga.add_argument("--log", default="", help="decision log (default data/decisions/log.jsonl)")
+    _llm_args(ga)
+    ga.set_defaults(func=cmd_gate, max_cost=0.50)
+
+    gl = sub.add_parser("gate-log", help="summarize logged gate decisions and record human "
+                                         "reviews (free)")
+    gl.add_argument("--review", default="", metavar="ITEM_ID", help="record a human verdict")
+    gl.add_argument("--answer", default="", help="for --review: y (draft correct), n, or ?")
+    gl.add_argument("--notes", default="")
+    gl.add_argument("--log", default="")
+    gl.add_argument("--reviews", default="")
+    gl.add_argument("--export-labels", default="", metavar="PATH",
+                    help="write reviewed items as JSONL labels for the next eval")
+    gl.set_defaults(func=cmd_gate_log)
 
     sub.add_parser("report", help="write reports/report.md and figures from cached results "
                                   "(free)").set_defaults(func=cmd_report)
