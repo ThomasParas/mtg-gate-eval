@@ -126,3 +126,23 @@ def test_noticed_leak_listed_but_not_in_rate(tmp_path):
     s = D.summarize(log, rev)
     assert s["known_leaks"] == ["q"] and s["other_answered_reviewed"]["wrong"] == 1
     assert s["leak_rate"] is None and len(s["new_labels"]) == 1
+
+
+def test_load_questions(tmp_path):
+    f = tmp_path / "q.jsonl"
+    f.write_text('{"id": "live:a", "question": " Can I? ", "cards": ["Shock", " "], "topic": "t", '
+                 '"reference": "No."}\n\n{"question": "Other?"}\n')
+    a, b = D.load_questions(f)
+    assert (a.id, a.question, a.cards, a.topic, a.gold_answer) == ("live:a", "Can I?", ["Shock"], "t", "No.")
+    assert a.source_ref == {"kind": "none", "passage": ""} and a.split == "live"
+    assert b.id.startswith("q-") and b.id == D.live_item("Other?").id   # stable id from text
+    f.write_text('{"id": "x", "question": "A"}\n{"id": "x", "question": "B"}\n')
+    with pytest.raises(ValueError, match="duplicate"):
+        D.load_questions(f)
+    with pytest.raises(ValueError):
+        D.live_item("   ")
+
+
+def test_batch_file_is_valid():
+    qs = D.load_questions(D.Path("questions/live_v1.jsonl"))
+    assert len(qs) == 20 and len({q.id for q in qs}) == 20 and all(q.gold_answer for q in qs)

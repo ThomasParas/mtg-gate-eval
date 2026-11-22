@@ -57,6 +57,37 @@ def spot_check(item_id: str, rate: float = SPOT_CHECK_RATE) -> bool:
     return h / 0xFFFFFFFF < rate
 
 
+def live_item(question: str, cards: list[str] = (), qid: str = "", topic: str = "",
+              reference: str = ""):
+    """A new player question as an EvalItem: nothing held out, no gold label yet.
+    ``reference`` is an unverified expected answer, kept only to speed up human review."""
+    from mtg_gate.eval.dataset import EvalItem
+    q = question.strip()
+    if not q:
+        raise ValueError("empty question")
+    qid = qid or "q-" + hashlib.sha256(q.encode()).hexdigest()[:10]
+    return EvalItem(id=qid, question=q, cards=[c.strip() for c in cards if c.strip()],
+                    gold_answer=reference.strip(), answer_type="", gold_rules=[], topic=topic,
+                    difficulty=0, source="live", source_ref={"kind": "none", "passage": ""},
+                    split="live", generator_meta={})
+
+
+def load_questions(path: Path) -> list:
+    """JSONL, one question per line: {question, cards?, id?, topic?, reference?}."""
+    out, seen = [], set()
+    for n, line in enumerate(path.open(), 1):
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        it = live_item(r["question"], r.get("cards", []), r.get("id", ""), r.get("topic", ""),
+                       r.get("reference", ""))
+        if it.id in seen:
+            raise ValueError(f"{path}:{n}: duplicate id {it.id}")
+        seen.add(it.id)
+        out.append(it)
+    return out
+
+
 class DeployedGate:
     def __init__(self, cfg: dict, gate, config_sha: str = "", spot_rate: float = SPOT_CHECK_RATE):
         if getattr(gate, "name", None) != cfg["gate"]:
@@ -172,7 +203,8 @@ def summarize(log: Path = LOG_PATH, reviews: Path = REVIEWS_PATH) -> dict:
     pending = [d["item_id"] for d in ds if d["needs_review"] and d["item_id"] not in rev]
     labels = [{"item_id": i, "question": dec[i]["question"], "verdict": dec[i]["verdict"],
                "draft_correct": r["draft_correct"], "gate_decision": dec[i]["decision"],
-               "p_raw": dec[i]["p_raw"], "notes": r["notes"]}
+               "p_raw": dec[i]["p_raw"], "topic": dec[i].get("topic"),
+               "source": dec[i].get("source", "records"), "notes": r["notes"]}
               for i, r in rev.items() if i in dec and r["draft_correct"] is not None]
     return {"n_decisions": n, "n_answered": n - len(esc), "n_escalated": len(esc),
             "escalation_rate": len(esc) / n if n else None,

@@ -490,21 +490,22 @@ def cmd_gate(args: argparse.Namespace) -> int:
     per_jev, basis = measured_per_call(cfg["model"], "")
     if per_jev is None:
         per_jev, basis = cost_usd(cfg["model"], 3000, 20), "static guess"
-    item = recs = None
-    if args.question:
-        from mtg_gate.eval.dataset import EvalItem
-        qid = "q-" + hashlib.sha256(args.question.strip().encode()).hexdigest()[:10]
-        item = EvalItem(id=qid, question=args.question.strip(),
-                        cards=[c.strip() for c in args.cards.split(";") if c.strip()],
-                        gold_answer="", answer_type="", gold_rules=[], topic="", difficulty=0,
-                        source="live", source_ref={"kind": "none", "passage": ""}, split="live",
-                        generator_meta={})
+    items = recs = None
+    if args.question or args.questions:
+        from mtg_gate.deploy import live_item, load_questions
+        if args.question:
+            items = [live_item(args.question, [c for c in args.cards.split(";")])]
+        else:
+            items = load_questions(Path(args.questions))
+        if args.limit:
+            items = items[:args.limit]
         per_gen, gbasis = measured_per_call(args.model, "run-pipeline")
         if per_gen is None:
             per_gen, gbasis = cost_usd(args.model, 6000, 1500), "static guess"
-        est = per_gen + per_jev
-        print(f"Gating 1 new question: draft answer (${per_gen:.4f}, {gbasis}) + {cfg['gate']} "
-              f"(${per_jev:.4f}, {basis}) = est. ≤ ${est:.4f}")
+        est = len(items) * (per_gen + per_jev)
+        print(f"Gating {len(items)} new question(s): draft answer (${per_gen:.4f}, {gbasis}) + "
+              f"{cfg['gate']} (${per_jev:.4f}, {basis}) each = est. ≤ ${est:.4f} "
+              "(upper bound: cached drafts cost nothing)")
     else:
         path = Path(args.records) if args.records else RECORDS_DIR / f"{args.split}.jsonl"
         recs = load_records(path)
@@ -523,19 +524,25 @@ def cmd_gate(args: argparse.Namespace) -> int:
         return 3
     budget = _budget(args, "gate")
     dg = DeployedGate.load(budget, cfg_path)
-    if item is not None:
+    if items is not None:
         from mtg_gate.pipeline.run import Pipeline
         pipe = Pipeline(model=args.model, effort=args.effort)
-        recs = [pipe.answer(pipe.evidence(item), budget)]
+        recs = []
+        for it in items:
+            recs.append(pipe.answer(pipe.evidence(it), budget))
+    single = items is not None and len(items) == 1
     counts = {"answer": 0, "escalate": 0}
-    for rec in recs:
+    for i, rec in enumerate(recs):
         d = dg.decide(rec)
+        if items is not None:
+            d.update(source="live", topic=items[i].topic,
+                     reference=items[i].gold_answer or None)
         log_decision(d, log)
         counts[d["decision"]] += 1
         p = "  p=n/a      " if d["p_raw"] is None else f"  p={d['p_raw']:.2f} (cal {d['p_calibrated']:.2f})"
         flag = "  [spot check]" if d["spot_check"] else ""
         print(f"{d['decision'].upper():9s}{p}  {d['item_id']}  {d['reason']}{flag}")
-        if item is not None:
+        if single:
             if d["decision"] == "answer":
                 print(f"\n{rec.draft.verdict}\n{rec.draft.explanation}")
             else:
@@ -708,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
     ga.add_argument("--config", default="config/jev_gate.json")
     src = ga.add_mutually_exclusive_group()
     src.add_argument("--question", default="", help="a new player question")
+    src.add_argument("--questions", default="", metavar="FILE",
+                     help="JSONL of new questions: {question, cards?, id?, topic?, reference?}")
     src.add_argument("--records", default="", help="pipeline records JSONL to gate")
     ga.add_argument("--cards", default="", help="card names for --question, ';'-separated")
     ga.add_argument("--split", default="dev", choices=["dev", "test"],
