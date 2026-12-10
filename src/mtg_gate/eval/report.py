@@ -575,7 +575,7 @@ def build_report() -> Path:
         if cfg:
             e = cfg["expected_on_test"]
             s += [f"**Chosen setting** (`config/{op['gate']}_gate.json`): {cfg['chosen_for']} → "
-                  f"raw cut-off {cfg['threshold']:.2f} (calibrated {cfg['calibrated_cutoff']:.2f}). "
+                  f"raw cut-off {cfg['threshold']:.2f} (calibrated {cfg.get('v1_fit', cfg)['calibrated_cutoff']:.2f}). "
                   f"On test it answers {e['coverage']:.0%} of questions at "
                   f"{e['answered_accuracy']:.1%} accuracy, catches {e['errors_caught']} of "
                   f"{e['n_errors']} wrong answers and escalates {e['correct_escalated']} correct "

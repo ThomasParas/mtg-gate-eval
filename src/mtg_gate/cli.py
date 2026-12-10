@@ -536,8 +536,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
     fitted = cfg.get("draft_prompt", "v1")
     if items is not None and fitted != args.prompt:
         print(f"  WARNING: this cut-off was fitted on prompt-{fitted} drafts; drafting now uses "
-              f"prompt {args.prompt}, on which Jev ranks answers less well (reports/live_v2.md). "
-              f"Treat the threshold as provisional until it is re-fitted.")
+              f"prompt {args.prompt}, and Jev ranks the two prompts' drafts differently "
+              f"(reports/live_v2.md). Treat the threshold as provisional for these drafts.")
     if args.dry_run:
         return 0
     if _refuse_if_over(est, args):

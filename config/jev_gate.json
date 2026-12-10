@@ -4,10 +4,10 @@
   "variant": "post",
   "rule": "answer if raw p_correct >= threshold, else escalate",
   "threshold": 0.57,
-  "calibrated_cutoff": 0.6916,
+  "calibrated_cutoff": 0.7216,
   "platt": {
-    "a": 2.071416729964235,
-    "b": 0.223946857666458,
+    "a": 0.8869101657961591,
+    "b": 0.7025947342930609,
     "on_logit": true
   },
   "chosen_for": "escalate ~10% of dev",
@@ -20,5 +20,51 @@
   },
   "operating_point": "budget:0.10",
   "fit_on": "dev split only",
-  "created": "2026-11-22"
+  "created": "2026-12-10",
+  "draft_prompt": "v2",
+  "platt_fit_on": "live v2 tune half (104 Cranial Insertion questions, Opus labels)",
+  "checked_on_v2": {
+    "date": "2026-12-10",
+    "why_kept": "every cut-off 0.40-0.59 chosen on tune gives ~84% answered accuracy on holdout; 0.57 sits in that flat range",
+    "holdout": {
+      "n": 113,
+      "n_errors": 24,
+      "base_accuracy": 0.788,
+      "coverage": 0.858,
+      "answered_accuracy": 0.845,
+      "answered_accuracy_ci95": [
+        0.772,
+        0.913
+      ],
+      "errors_answered": 15,
+      "correct_escalated": 7,
+      "answered_accuracy_deepseek_judge": 0.856
+    },
+    "tune": {
+      "n": 104,
+      "coverage": 0.75,
+      "answered_accuracy": 0.859,
+      "jev_auroc": 0.722
+    },
+    "see": "reports/live_v2.md"
+  },
+  "v1_fit": {
+    "calibrated_cutoff": 0.6916,
+    "platt": {
+      "a": 2.071416729964235,
+      "b": 0.223946857666458,
+      "on_logit": true
+    },
+    "chosen_for": "escalate ~10% of dev",
+    "expected_on_test": {
+      "coverage": 0.8947368421052632,
+      "answered_accuracy": 0.983957219251337,
+      "errors_caught": 11,
+      "n_errors": 14,
+      "correct_escalated": 11
+    },
+    "operating_point": "budget:0.10",
+    "fit_on": "dev split only",
+    "created": "2026-11-22"
+  }
 }
