@@ -57,5 +57,5 @@ Adding the disagreement rule to Jev changes holdout accuracy of answered questio
 - **The next signal must be independent of the drafting model.** Options include a
   different model checking the answer, or a check against retrieved rules text.
 
-Per-question grades are in the session scratchpad and are not committed. They quote
+Per-question grades are in `data/labels/agreement_v1_v2_fable.jsonl` (git-ignored). They quote
 draft text about Cranial Insertion questions.
