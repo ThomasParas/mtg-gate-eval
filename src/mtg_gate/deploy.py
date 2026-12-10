@@ -1,7 +1,10 @@
 """The deployed answer/escalate gate, plus its decision log.
 
-``config/<gate>_gate.json`` (written by ``mtg-gate threshold --choose``) fixes the model,
-the raw cut-off and the dev-fit Platt calibrator. ``DeployedGate.decide`` scores one
+``config/<gate>_gate.json`` fixes the gate, its model, the raw cut-off and (for Jev) a Platt
+calibrator. Since 2026-12-10 the default is ``config/verify_gate.json``: an Opus 5.5 verifier
+that re-derives the answer without the gold, cut-off chosen on the live v2 tune half
+(``reports/live_verifier.md``). ``config/jev_gate.json`` (written by ``mtg-gate threshold
+--choose``) is kept for comparison. ``DeployedGate.decide`` scores one
 pipeline record and returns *answer* or *escalate*:
 
 * answer when the raw score is at least the cut-off. The comparison uses the **raw** score,
@@ -29,7 +32,8 @@ from mtg_gate.data import DATA_DIR
 from mtg_gate.gates.base import GateError
 from mtg_gate.pipeline.record import PipelineRecord
 
-CONFIG_PATH = Path("config") / "jev_gate.json"
+CONFIG_PATH = Path("config") / "verify_gate.json"
+JEV_CONFIG_PATH = Path("config") / "jev_gate.json"
 DECISIONS_DIR = DATA_DIR / "decisions"
 LOG_PATH = DECISIONS_DIR / "log.jsonl"
 REVIEWS_PATH = DECISIONS_DIR / "reviews.jsonl"
@@ -41,7 +45,10 @@ def _now() -> str:
 
 
 def calibrate(p: float, platt: dict) -> float:
-    """Apply the stored Platt parameters (same maths as metrics.Platt.predict)."""
+    """Apply the stored Platt parameters (same maths as metrics.Platt.predict). No
+    calibrator (``None``) means the score is reported as is."""
+    if platt is None:
+        return float(p)
     if "const" in platt:
         return float(platt["const"])
     x = p
@@ -88,6 +95,22 @@ def load_questions(path: Path) -> list:
     return out
 
 
+def make_gate(cfg: dict, budget):
+    """The scoring gate a config names: ``jev`` or ``verify-<model>``."""
+    if cfg["gate"] == "jev":
+        from mtg_gate.gates.jev import JevGate
+        return JevGate(cfg["variant"], budget, model=cfg["model"])
+    if cfg["gate"].startswith("verify-"):
+        from mtg_gate.gates.verify import VERIFY_EFFORT, VerifierGate
+        return VerifierGate(budget, model=cfg["model"], effort=cfg.get("effort", VERIFY_EFFORT))
+    raise ValueError(f"unknown gate in config: {cfg['gate']!r}")
+
+
+def cost_stage(cfg: dict) -> str:
+    """Ledger stage prefix whose measured calls price this gate."""
+    return "verify" if cfg["gate"].startswith("verify-") else ""
+
+
 class DeployedGate:
     def __init__(self, cfg: dict, gate, config_sha: str = "", spot_rate: float = SPOT_CHECK_RATE):
         if getattr(gate, "name", None) != cfg["gate"]:
@@ -100,11 +123,7 @@ class DeployedGate:
     def load(cls, budget, path: Path = CONFIG_PATH, **kw) -> DeployedGate:
         raw = path.read_bytes()
         cfg = json.loads(raw)
-        if cfg["gate"] != "jev":
-            raise ValueError(f"only the jev gate is deployable, config says {cfg['gate']!r}")
-        from mtg_gate.gates.jev import JevGate
-        return cls(cfg, JevGate(cfg["variant"], budget, model=cfg["model"]),
-                   hashlib.sha256(raw).hexdigest()[:12], **kw)
+        return cls(cfg, make_gate(cfg, budget), hashlib.sha256(raw).hexdigest()[:12], **kw)
 
     def decide(self, rec: PipelineRecord) -> dict:
         c = self.cfg
@@ -114,7 +133,8 @@ class DeployedGate:
              "gate": c["gate"], "model": c["model"], "threshold": c["threshold"],
              "operating_point": c.get("operating_point"), "config_sha": self.config_sha,
              "p_raw": None, "p_calibrated": None, "model_returned": None,
-             "cost_usd": 0.0, "cached": None, "reason": None, "spot_check": False}
+             "cost_usd": 0.0, "cached": None, "reason": None, "spot_check": False,
+             "verifier_verdict": None, "verifier_conclusion": None}
         if rec.draft is None:
             return {**d, "decision": "escalate", "reason": "no draft answer",
                     "needs_review": True}
@@ -123,7 +143,10 @@ class DeployedGate:
         except GateError as e:
             return {**d, "decision": "escalate", "reason": f"gate error: {e}", "needs_review": True}
         returned = r.raw.get("model") or c["model"]
-        d.update(p_raw=r.p_correct, p_calibrated=round(calibrate(r.p_correct, c["platt"]), 4),
+        d.update(p_raw=r.p_correct,
+                 p_calibrated=round(calibrate(r.p_correct, c.get("platt")), 4),
+                 verifier_verdict=r.raw.get("draft_verdict"),
+                 verifier_conclusion=r.raw.get("own_conclusion"),
                  model_returned=returned, cached=r.raw.get("cached"),
                  # a cache hit carries the original call's cost; nothing was spent now
                  cost_usd=0.0 if r.raw.get("cached") else (r.cost_usd or 0.0))

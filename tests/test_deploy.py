@@ -105,10 +105,55 @@ def test_log_reviews_and_summary(tmp_path):
 
 
 def test_real_config_loads_with_pinned_model():
+    """The default config is the Opus verifier; the Jev config still loads for comparison."""
+    from mtg_gate.gates.jev import JevGate
+    from mtg_gate.gates.verify import VerifierGate
     cfg = json.loads(D.CONFIG_PATH.read_text())
     dg = D.DeployedGate.load(budget=None)
-    assert dg.gate.model == cfg["model"] and dg.gate.variant == cfg["variant"]
+    assert isinstance(dg.gate, VerifierGate) and cfg["gate"] == "verify-opus-5-5"
+    assert dg.gate.model == cfg["model"] == "claude-opus-5-5" and dg.gate.effort == cfg["effort"]
+    assert cfg["threshold"] == 0.85 and cfg["draft_prompt"] == "v2"
     assert len(dg.config_sha) == 12
+    jcfg = json.loads(D.JEV_CONFIG_PATH.read_text())
+    jg = D.DeployedGate.load(budget=None, path=D.JEV_CONFIG_PATH)
+    assert isinstance(jg.gate, JevGate) and jg.gate.variant == jcfg["variant"]
+
+
+def test_unknown_gate_in_config_is_refused():
+    with pytest.raises(ValueError, match="unknown gate"):
+        D.make_gate({**CFG, "gate": "logprob"}, None)
+
+
+VCFG = {"gate": "verify-opus-5-5", "model": "claude-opus-5-5", "effort": "medium",
+        "variant": "post", "threshold": 0.85, "platt": None, "operating_point": "target:0.90"}
+
+
+class FakeVerifier:
+    name, model = "verify-opus-5-5", "claude-opus-5-5"
+
+    def __init__(self, p, verdict="correct", returned="claude-opus-5-5"):
+        self.p, self.verdict, self.returned = p, verdict, returned
+
+    def score(self, rec):
+        return GateResult(self.p, 1.0, 0.02, {"model": self.returned, "cached": False,
+                                              "draft_verdict": self.verdict,
+                                              "own_conclusion": "No, it doesn't."})
+
+
+def test_verifier_gate_decides_on_raw_score_and_logs_its_verdict():
+    d = D.DeployedGate(VCFG, FakeVerifier(0.85)).decide(_rec())
+    assert d["decision"] == "answer" and d["p_calibrated"] == 0.85  # no calibrator: shown as is
+    d = D.DeployedGate(VCFG, FakeVerifier(0.84, "incorrect")).decide(_rec())
+    assert d["decision"] == "escalate" and d["reason"] == "score below cut-off"
+    assert d["verifier_verdict"] == "incorrect" and d["verifier_conclusion"] == "No, it doesn't."
+    assert d["cost_usd"] == 0.02
+    # a different Opus snapshot answering is a fail-safe escalation, as with Jev
+    d = D.DeployedGate(VCFG, FakeVerifier(0.99, returned="claude-opus-5-6")).decide(_rec())
+    assert d["decision"] == "escalate" and "provider answered" in d["reason"]
+
+
+def test_gate_cost_stage():
+    assert D.cost_stage(VCFG) == "verify" and D.cost_stage(CFG) == ""
 
 
 def test_cached_score_logs_zero_cost():

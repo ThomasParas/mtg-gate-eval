@@ -491,7 +491,6 @@ def cmd_gate(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from mtg_gate.deploy import LOG_PATH, DeployedGate, log_decision
-    from mtg_gate.gates.jev import JevGate
     from mtg_gate.llm import cost_usd
     from mtg_gate.pipeline.record import load_records
     from mtg_gate.pipeline.run import RECORDS_DIR
@@ -502,9 +501,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
         return 1
     cfg = json.loads(cfg_path.read_text())
     log = Path(args.log) if args.log else LOG_PATH
-    per_jev, basis = measured_per_call(cfg["model"], "")
-    if per_jev is None:
-        per_jev, basis = cost_usd(cfg["model"], 3000, 20), "static guess"
+    from mtg_gate.deploy import cost_stage, make_gate
+    per_gate, basis = measured_per_call(cfg["model"], cost_stage(cfg))
+    if per_gate is None:
+        toks = (2500, 2000) if cost_stage(cfg) == "verify" else (3000, 20)
+        per_gate, basis = cost_usd(cfg["model"], *toks), "static guess"
     items = recs = None
     if args.question or args.questions:
         from mtg_gate.deploy import live_item, load_questions
@@ -517,26 +518,26 @@ def cmd_gate(args: argparse.Namespace) -> int:
         per_gen, gbasis = measured_per_call(args.model, "run-pipeline")
         if per_gen is None:
             per_gen, gbasis = cost_usd(args.model, 6000, 1500), "static guess"
-        est = len(items) * (per_gen + per_jev)
+        est = len(items) * (per_gen + per_gate)
         print(f"Gating {len(items)} new question(s): draft answer (${per_gen:.4f}, {gbasis}) + "
-              f"{cfg['gate']} (${per_jev:.4f}, {basis}) each = est. ≤ ${est:.4f} "
+              f"{cfg['gate']} (${per_gate:.4f}, {basis}) each = est. ≤ ${est:.4f} "
               "(upper bound: cached drafts cost nothing)")
     else:
         path = Path(args.records) if args.records else RECORDS_DIR / f"{args.split}.jsonl"
         recs = load_records(path)
         if args.limit:
             recs = recs[:args.limit]
-        probe = JevGate(cfg["variant"], None, model=cfg["model"])
+        probe = make_gate(cfg, None)
         n_new = sum(1 for r in recs if r.draft and not probe.is_cached(r))
-        est = n_new * per_jev
-        print(f"Gating {len(recs)} records from {path}: {n_new} not cached × ${per_jev:.4f} "
+        est = n_new * per_gate
+        print(f"Gating {len(recs)} records from {path}: {n_new} not cached × ${per_gate:.4f} "
               f"({basis}) = est. ≤ ${est:.4f}")
     print(f"  config {cfg_path}: {cfg['operating_point']}, answer if raw p ≥ {cfg['threshold']}; "
           f"log -> {log}")
     fitted = cfg.get("draft_prompt", "v1")
     if items is not None and fitted != args.prompt:
         print(f"  WARNING: this cut-off was fitted on prompt-{fitted} drafts; drafting now uses "
-              f"prompt {args.prompt}, and Jev ranks the two prompts' drafts differently "
+              f"prompt {args.prompt}, and gates rank the two prompts' drafts differently "
               f"(reports/live_v2.md). Treat the threshold as provisional for these drafts.")
     if args.dry_run:
         return 0
@@ -838,9 +839,11 @@ def main(argv: list[str] | None = None) -> int:
                          "budget:0.10")
     th.set_defaults(func=cmd_threshold)
 
-    ga = sub.add_parser("gate", help="answer or escalate with the deployed gate (paid: Jev on "
-                                     "uncached records; a new --question also drafts an answer)")
-    ga.add_argument("--config", default="config/jev_gate.json")
+    ga = sub.add_parser("gate", help="answer or escalate with the deployed gate (paid: the "
+                                     "gate model on uncached records; a new --question also "
+                                     "drafts an answer)")
+    ga.add_argument("--config", default="config/verify_gate.json",
+                    help="gate config (default: Opus verifier; config/jev_gate.json for Jev)")
     src = ga.add_mutually_exclusive_group()
     src.add_argument("--question", default="", help="a new player question")
     src.add_argument("--questions", default="", metavar="FILE",
