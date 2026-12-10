@@ -18,7 +18,9 @@ reproduce across prompts (`reports/live_disagreement.md`), so they need a check 
     its reasoning in the output. `verify-v2` asks only for a conclusion and a short
     rationale.
 - Full run: DeepSeek V4 Pro on the other 212 questions, $0.76 against a quote of $0.81.
-- Verifier work in total: $0.97. Project total: $19.30 of $25.
+- Opus 5.5 on the 113 holdout questions: $2.49 against a quote of $2.67 (cap $3.15),
+  about $0.022 per question.
+- Verifier work in total: $3.46. Project total: $21.78 of $25.
 
 ## DeepSeek V4 Pro as verifier: no help
 
@@ -51,22 +53,61 @@ barely above the 21% base error rate.
 - **Cut-offs chosen on tune don't help either.** They push `p_correct` to 0.99–1.00, which
   escalates half of all questions for about 89% accuracy.
 
-## Why, and what's left
+## Why DeepSeek fails
 
 A verifier only helps if it knows the rules better than the drafter does on the questions
 the drafter gets wrong. Given the gold answer, DeepSeek is a good judge (93% agreement with
 Opus). Without it, DeepSeek is a weaker Magic rules engine than Sonnet. It mostly
 rubber-stamps drafts, and when it objects it is usually wrong.
 
-**Opus pilot (5 questions only).** It agreed with both judges on all 5, with spread-out
-probabilities (0.02–0.96). On the wrong draft it stated the correct answer. That is too
-few questions to conclude anything.
+## Opus 5.5 as verifier: a real gain
 
-**Cost of an Opus run.** $0.022 per question, so about $2.50 for the 113 holdout
-questions it hasn't seen. No tune half is needed for the fixed rule "escalate when Opus
-says incorrect".
+Run on the 113 holdout questions only. The 5 pilot questions came from the tune half, so
+holdout is unseen. The rule is fixed in advance: escalate when Opus says the draft is
+incorrect. Nothing was tuned on these results.
 
-**Caveat.** Opus is also the primary judge, so it should be scored mainly against the
-DeepSeek judge's labels.
+**Correlation caveat.** Opus is also the primary judge, so it may share that judge's blind
+spots. The DeepSeek judge's labels are the fairer test and are listed first.
+
+**Its scores spread.** It called 97 drafts correct and 16 incorrect, and no `p_correct`
+is exactly 0 or 1. Of the 16 "incorrect" calls, 11 are wrong by the DeepSeek judge and
+14 by the Opus judge.
+
+**AUROC on holdout:**
+
+| Labels | Jev | Opus verifier | Mean of both |
+|---|---|---|---|
+| DeepSeek judge (n=112, 20 wrong) | 0.641 | **0.886** | 0.844 |
+| Opus judge (n=113, 24 wrong) | 0.662 | 0.949 | 0.882 |
+
+**Fixed rules on holdout, DeepSeek judge labels:**
+
+| Rule | Answered | Accuracy of answered | Wrong shipped | Right escalated |
+|---|---|---|---|---|
+| Jev ≥ 0.57 (current) | 87% | 85.6% | 14/20 | 9 |
+| Opus doesn't say "incorrect" | 86% | **90.6%** | 9/20 | 5 |
+| Jev ≥ 0.57 and Opus doesn't say "incorrect" | 81% | 90.1% | 9/20 | 10 |
+
+**The same rules, Opus judge labels:** 84.5% for Jev, 89.7% for Opus, 89.0% for both
+combined. 15/24 wrong answers shipped by Jev, 10/24 by Opus.
+
+- **Opus alone beats Jev at the same coverage.** Accuracy gain over Jev: +5.1 points with
+  bootstrap 95% CI [+1.3, +9.4] (DeepSeek judge), and +5.2 [+1.4, +9.8] (Opus judge). It
+  ships 5 fewer wrong answers *and* escalates fewer right ones.
+- **Adding Jev on top adds nothing.** The combined rule escalates 5 more right answers
+  and catches no extra wrong ones (+4.5 [+0.9, +8.9]).
+- **It catches some of Jev's misses.** Of the 14 wrong answers Jev passes, Opus flags 5
+  (DeepSeek judge); DeepSeek's verifier flagged 0 of 15.
+- **About half the errors still get through.** 9 of 20 wrong drafts are passed: Opus
+  agrees with Sonnet on those. A stronger verifier narrows the shared-error problem but
+  doesn't remove it.
+
+## What's left
+
+- **A stricter Opus cut-off.** AUROC 0.886 suggests a `p_correct` cut-off could trade
+  coverage for more accuracy. Choosing one honestly needs Opus scores on the tune half
+  (104 questions, about $2.30). Picking it on holdout would overfit.
+- **Cost per answered question.** The gate now costs a Sonnet draft plus an Opus check,
+  about $0.022 extra per question, against Jev's near-zero cost.
 
 Scores: `data/gates/live.v2/verify-*.post.jsonl` (git-ignored).
