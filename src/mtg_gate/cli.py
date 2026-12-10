@@ -683,6 +683,47 @@ def cmd_live_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_live_verify(args: argparse.Namespace) -> int:
+    """Score live drafts with a second-model verifier (paid), or compare it with Jev (free)."""
+    from pathlib import Path
+
+    from mtg_gate.eval import live_verify as LV
+    from mtg_gate.gates.verify import gate_name
+    from mtg_gate.llm import cost_usd, ledger_total, project_budget_usd
+
+    if args.report:
+        print(LV.report(args.prompt, args.model))
+        return 0
+    ids = None
+    if args.ids:
+        ids = [l.strip() for l in Path(args.ids).read_text().splitlines() if l.strip()]
+    todo = LV.plan(args.prompt, args.model, ids=ids, limit=args.limit)
+    if not todo.recs:
+        print("No drafted live records: run `mtg-gate live-eval` first.")
+        return 1
+    v, basis = measured_per_call(args.model, "verify")
+    per = v if v is not None else cost_usd(args.model, 2500, 2000)
+    basis = basis if v is not None else f"static guess, 2.5k in / 2k out; {basis}"
+    from mtg_gate.gates.verify import VerifierGate
+    from mtg_gate.llm import Budget
+    probe = VerifierGate(Budget(max_usd=0.0, stage="probe"), model=args.model, effort=args.effort)
+    n_new = sum(1 for r in todo.todo if not probe.is_cached(r))
+    est = n_new * per
+    print(f"Verifier {gate_name(args.model)} ({args.model}, effort {args.effort}) on "
+          f"{LV.LE.key(args.prompt)}: {len(todo.recs)} drafted items in scope, "
+          f"{len(todo.todo)} not yet scored, {n_new} not cached × ${per:.4f} ({basis}) "
+          f"= est. ≤ ${est:.4f} (cap ${args.max_cost:.2f})")
+    if args.dry_run:
+        return 0
+    if _refuse_if_over(est, args):
+        return 3
+    print(f"  spend guard: run cap ${args.max_cost:.2f}; project ${ledger_total():.2f} of "
+          f"${project_budget_usd():.2f} used")
+    res = LV.run(todo, args.max_cost, args.prompt, args.model, args.effort)
+    print(f"Spent ${res['spent']:.4f} this run on {res['n']} items.")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from mtg_gate.eval.report import build_report
     path = build_report()
@@ -839,6 +880,16 @@ def main(argv: list[str] | None = None) -> int:
     le.add_argument("--ids", help="file of item ids (one per line) to restrict the run to")
     _llm_args(le)
     le.set_defaults(func=cmd_live_eval, max_cost=0.25)
+
+    lv = sub.add_parser("live-verify", help="score live drafts with a second-model verifier "
+                                           "(paid; resumes), or --report to compare with Jev (free)")
+    lv.add_argument("--report", action="store_true", help="compare verifier and Jev from saved "
+                                                          "scores and labels (free)")
+    _prompt_arg(lv)
+    lv.add_argument("--ids", help="file of item ids (one per line), scored in that order")
+    _llm_args(lv)
+    from mtg_gate.gates.verify import VERIFY_MODEL
+    lv.set_defaults(func=cmd_live_verify, max_cost=0.25, model=VERIFY_MODEL)
 
     sub.add_parser("report", help="write reports/report.md and figures from cached results "
                                   "(free)").set_defaults(func=cmd_report)
