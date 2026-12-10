@@ -303,6 +303,127 @@ def robustness_reading(R: dict) -> list[str]:
 
 # ------------------------------------------------------------------ report
 
+def live_summary(prompt: str = "v2", B: int = 4000) -> dict | None:
+    """Numbers for the live-set section: 217 real Cranial Insertion questions, split by
+    article into tune/holdout. Jev at its deployed cut-off against the Opus verifier at the
+    cut-off in config/verify_gate.json (chosen on tune), both read off holdout and scored
+    against both judges. None when the live files are not there (the report still builds)."""
+    from mtg_gate.eval import live_eval as LE
+    from mtg_gate.eval import live_verify as LV
+    from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL
+    from mtg_gate.gates.verify import VERIFY_MODEL, gate_name
+    vcfg, jcfg = _load(Path("config") / "verify_gate.json"), _load(Path("config") / "jev_gate.json")
+    if not LV.HALVES_PATH.exists() or not vcfg or not jcfg:
+        return None
+    k, half = LE.key(prompt), LV.halves()
+    jev = {i: r.p_correct for i, r in LV._scores(k, "jev").items()}
+    ver = {i: r.p_correct for i, r in LV._scores(k, gate_name(VERIFY_MODEL)).items()}
+    judges = {"DeepSeek judge": LV._labels(k, SECOND_JUDGE_MODEL),
+              "Opus judge": LV._labels(k, JUDGE_MODEL)}
+    if not jev or not ver or not all(judges.values()):
+        return None
+    tj, tv = jcfg["threshold"], vcfg["threshold"]
+    rng = np.random.default_rng(0)
+    out = {"n": len(half), "n_tune": sum(v == "tune" for v in half.values()),
+           "n_holdout": sum(v == "holdout" for v in half.values()),
+           "jev_cut": tj, "ver_cut": tv, "judges": {}}
+    for jn, lab in judges.items():
+        J = {}
+        for part in ("tune", "holdout"):
+            ids = sorted(i for i in lab if half.get(i) == part and i in jev and i in ver)
+            y = np.array([lab[i] for i in ids])
+            pj, pv = np.array([jev[i] for i in ids]), np.array([ver[i] for i in ids])
+            J[part] = {"n": len(ids), "n_errors": int((y == 0).sum()),
+                       "base_accuracy": float(y.mean()),
+                       "auroc_jev": M.auroc(y, pj), "auroc_verifier": M.auroc(y, pv)}
+            if part == "holdout":
+                aj, av = pj >= tj, pv >= tv
+                top = np.argsort(-pj)[:int(av.sum())]       # Jev answering as many questions
+                d = []
+                for _ in range(B):
+                    b = rng.integers(0, len(y), len(y))
+                    if aj[b].any() and av[b].any():
+                        d.append(y[b][av[b]].mean() - y[b][aj[b]].mean())
+                J[part].update(
+                    jev={"coverage": float(aj.mean()), "accuracy": float(y[aj].mean()),
+                         "errors_answered": int(((y == 0) & aj).sum())},
+                    verifier={"coverage": float(av.mean()), "accuracy": float(y[av].mean()),
+                              "errors_answered": int(((y == 0) & av).sum())},
+                    jev_matched_accuracy=float(y[top].mean()),
+                    gain=float(np.mean(d)),
+                    gain_ci=[float(np.percentile(d, 2.5)), float(np.percentile(d, 97.5))])
+        out["judges"][jn] = J
+    return out
+
+
+def live_lines(L: dict) -> tuple[list[str], list[str]]:
+    """(lead paragraph for the conclusion, full section) from live_summary()."""
+    D, O = L["judges"]["DeepSeek judge"], L["judges"]["Opus judge"]
+    h, ho = D["holdout"], O["holdout"]
+    lead = [
+        f"**Update 2026-12-10: on real player questions the winner changes.** The built eval "
+        f"set below turned out to be much easier than real questions. On {L['n']} Cranial "
+        f"Insertion questions, Jev ranks drafts far less well (holdout AUROC "
+        f"{f3(h['auroc_jev'])}–{f3(ho['auroc_jev'])}, against {f3(h['auroc_verifier'])}–"
+        f"{f3(ho['auroc_verifier'])} for an Opus 5.5 verifier that re-derives the answer). "
+        f"With cut-offs chosen on the tune half, the verifier answers "
+        f"{pct(h['verifier']['coverage'])} of holdout questions at "
+        f"{pct(h['verifier']['accuracy'])} accuracy; Jev answers {pct(h['jev']['coverage'])} at "
+        f"{pct(h['jev']['accuracy'])} (DeepSeek-judge labels). The Opus verifier is now the "
+        "deployed gate (`config/verify_gate.json`). It costs about $0.022 per question, where "
+        "Jev's cost is negligible. Details: *Live set* below and `reports/live_verifier.md`.", "",
+        "The conclusion below is for the built eval set and still stands there.", ""]
+    rows = []
+    for jn, J in L["judges"].items():
+        for part in ("tune", "holdout"):
+            x = J[part]
+            rows.append([jn, part, str(x["n"]), str(x["n_errors"]), pct(x["base_accuracy"]),
+                         f3(x["auroc_jev"]), f3(x["auroc_verifier"])])
+    rule = []
+    for jn, J in L["judges"].items():
+        x = J["holdout"]
+        for name, g in ((f"Jev ≥ {L['jev_cut']:.2f}", x["jev"]),
+                        (f"Opus verifier ≥ {L['ver_cut']:.2f}", x["verifier"])):
+            rule.append([jn, name, pct(g["coverage"]), pct(g["accuracy"]),
+                         f"{g['errors_answered']}/{x['n_errors']}"])
+    acc = [J[p]["base_accuracy"] for J in L["judges"].values() for p in ("tune", "holdout")]
+    sec = [
+        "## Live set: real player questions", "",
+        f"{L['n']} questions from 12 Cranial Insertion articles, split by article into tune "
+        f"({L['n_tune']}) and holdout ({L['n_holdout']}). The pipeline drafts with prompt v2 "
+        "(explanation first). Labels come from two judges (Opus 5.5 and DeepSeek V4 Pro) that "
+        "see the gold answer. The verifier sees only what Jev sees: question, retrieved rules "
+        "and draft. Opus is both the verifier and the primary judge, so the DeepSeek judge's "
+        "labels are the fairer test.", "",
+        "**Ranking (AUROC):**", "",
+        _table(["labels", "half", "n", "wrong", "draft accuracy", "Jev", "Opus verifier"], rows),
+        "",
+        "**As gates, on holdout** (cut-offs fixed beforehand: Jev's from the built set and "
+        "re-checked on tune; the verifier's chosen on tune):", "",
+        _table(["labels", "rule", "answered", "accuracy of answered", "wrong shipped"], rule), "",
+        f"- **Gain:** {h['gain'] * 100:+.1f} accuracy points over Jev, 95% CI "
+        f"[{h['gain_ci'][0] * 100:+.1f}, {h['gain_ci'][1] * 100:+.1f}] (DeepSeek judge); "
+        f"{ho['gain'] * 100:+.1f} [{ho['gain_ci'][0] * 100:+.1f}, {ho['gain_ci'][1] * 100:+.1f}] "
+        "(Opus judge).",
+        f"- **Same answer rate:** when Jev answers as many holdout questions as the verifier, "
+        f"its accuracy is {pct(h['jev_matched_accuracy'])} (DeepSeek judge) and "
+        f"{pct(ho['jev_matched_accuracy'])} (Opus judge). A stricter Jev cut-off buys little.",
+        f"- **Why the built set flattered Jev (likely, not measured):** its drafts were 93% "
+        f"correct and built from single rulings. On real questions the drafts are "
+        f"{pct(min(acc))}–{pct(max(acc))} correct, and the questions combine several rules. Jev "
+        "judges whether the draft fits the evidence; the verifier works the rules out itself, "
+        "which is what these errors need.",
+        "- **Not the answer to everything:** a DeepSeek V4 Pro verifier did not help, and "
+        "re-asking the drafter with a second prompt flags few errors, because most errors "
+        "repeat (`reports/live_disagreement.md`). The verifier must know the rules better "
+        "than the drafter.",
+        "- **Caveats:** holdout has only 20–24 wrong answers; the verifier's cut-off is "
+        "unstable under resampling (holdout results are steady from 0.72 to 0.88); and both "
+        "halves informed the choice of verifier, so a fresh batch of questions would confirm "
+        "the gain.", ""]
+    return lead, sec
+
+
 def build_report() -> Path:
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     dev = _load(GATES_DIR / "dev" / "results.json")
@@ -333,6 +454,8 @@ def build_report() -> Path:
     lb_dev = dev["gates"]["logprob.post"]["raw"]
     lb_pre = T["logprob.pre"]["raw"]
     jp_mean_p = mean_p(jp)
+    live = live_summary()
+    live_lead, live_sec = live_lines(live) if live else ([], [])
 
     s: list[str] = []
     s += [
@@ -344,7 +467,7 @@ def build_report() -> Path:
         "",
         "## Conclusion in plain language",
         "",
-    ]
+    ] + live_lead
     if clear:
         s.append(
             f"**{NAMES[best]} is the best abstention gate in this experiment, and the lead is "
@@ -553,12 +676,19 @@ def build_report() -> Path:
               "measures how far `p_correct` moves; it makes paid calls, so it needs its own "
               "cost approval.", ""]
 
+    s += live_sec
+
     op = _load(GATES_DIR / "operating_points.json")
     if op:
         from mtg_gate.eval.threshold import table as op_table
         cfg = _load(Path("config") / f"{op['gate']}_gate.json")
         s += [f"## Using {NAMES.get(op['gate'], op['gate']).split(' — ')[-1]}: where to set the "
-              "cut-off", "",
+              "cut-off", ""]
+        if live:
+            s += ["*Built eval set.* Since 2026-12-10 the deployed gate is the Opus verifier "
+                  "(*Live set* above); this Jev setting stays available with "
+                  "`mtg-gate gate --config config/jev_gate.json`.", ""]
+        s += [
               f"Rule: answer when the raw score is at least the cut-off, otherwise escalate. Each "
               f"cut-off is chosen on dev ({op['n_dev']} items) and applied unchanged to test "
               f"({op['n_test']} items, {op['test_base_accuracy']:.0%} correct with no gate). "
@@ -666,7 +796,9 @@ def build_report() -> Path:
           "question was not tuned per method.",
           "- Calibrators are fit on 142 dev items, which is enough for Platt's two parameters "
           "but makes isotonic jumpy.",
-          "- Jev is a hosted, versioned model; results are for `jev-1.14.0` only.", ""]
+          "- Jev is a hosted, versioned model; results are for `jev-1.14.0` only.",
+          "- The built eval set was easier than real questions; see *Live set* for how the "
+          "ranking of gates changed there.", ""]
 
     st = spend_by_stage()
     s += ["## Cost of this experiment", "",
@@ -682,6 +814,8 @@ def build_report() -> Path:
           "mtg-gate run-gates --split test --gates nogate,random,oracle,crossenc,features",
           "mtg-gate run-gates --split test --gates jev && mtg-gate run-gates --split test --gates logprob  # paid",
           "mtg-gate robustness --split test           # paid",
+          "mtg-gate live-eval                         # paid: live set drafts + Jev + judges",
+          "mtg-gate live-verify                       # paid: Opus verifier on live drafts",
           "mtg-gate report                            # free: this file + figures",
           "```", "",
           "Every paid call is cached on disk, so rerunning any stage with the cache in place "

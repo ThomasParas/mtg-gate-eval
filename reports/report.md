@@ -1,8 +1,12 @@
 # MTG rules QA: abstention-gate bake-off — report
 
-Generated 2026-11-22 02:05 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
+Generated 2026-12-10 22:46 UTC by `mtg-gate report` from cached results; every number below is recomputed from the files under `data/` (see *Reproducing*).
 
 ## Conclusion in plain language
+
+**Update 2026-12-10: on real player questions the winner changes.** The built eval set below turned out to be much easier than real questions. On 217 Cranial Insertion questions, Jev ranks drafts far less well (holdout AUROC 0.641–0.662, against 0.886–0.949 for an Opus 5.5 verifier that re-derives the answer). With cut-offs chosen on the tune half, the verifier answers 80% of holdout questions at 92% accuracy; Jev answers 87% at 86% (DeepSeek-judge labels). The Opus verifier is now the deployed gate (`config/verify_gate.json`). It costs about $0.022 per question, where Jev's cost is negligible. Details: *Live set* below and `reports/live_verifier.md`.
+
+The conclusion below is for the built eval set and still stands there.
 
 **Gate A — Jev is the best abstention gate in this experiment, and the lead is larger than the noise.** Shown the question, the retrieved evidence and the pipeline's draft answer, it ranks wrong answers below right ones with AUROC 0.946 [0.879, 0.991] on the held-out test split (dev: 0.946). Every paired comparison against the other gates has a 95% CI above zero. Used as a gate, it lifts the accuracy of answered questions from 93% (answer everything) to 98% while still answering 90% of questions, and 99% at 80%.
 
@@ -182,7 +186,37 @@ Each test item's input was perturbed three ways and re-scored (post variant): ev
 - The log-prob gate's AUROC goes *up* under every perturbation (from 0.540 to 0.593–0.692), none significantly. Changes that should not matter move its ranking by more than the gap to random, which supports reading its test AUROC as noise rather than a stable property.
 - Jev ignores irrelevant rules almost entirely (1% flips). Its largest sensitivity is evidence order, which costs a small but measurable amount of AUROC; even then it stays far above the other gates.
 
+## Live set: real player questions
+
+217 questions from 12 Cranial Insertion articles, split by article into tune (104) and holdout (113). The pipeline drafts with prompt v2 (explanation first). Labels come from two judges (Opus 5.5 and DeepSeek V4 Pro) that see the gold answer. The verifier sees only what Jev sees: question, retrieved rules and draft. Opus is both the verifier and the primary judge, so the DeepSeek judge's labels are the fairer test.
+
+**Ranking (AUROC):**
+
+| labels | half | n | wrong | draft accuracy | Jev | Opus verifier |
+|---|---|---|---|---|---|---|
+| DeepSeek judge | tune | 104 | 25 | 76% | 0.725 | 0.875 |
+| DeepSeek judge | holdout | 112 | 20 | 82% | 0.641 | 0.886 |
+| Opus judge | tune | 104 | 22 | 79% | 0.722 | 0.904 |
+| Opus judge | holdout | 113 | 24 | 79% | 0.662 | 0.949 |
+
+**As gates, on holdout** (cut-offs fixed beforehand: Jev's from the built set and re-checked on tune; the verifier's chosen on tune):
+
+| labels | rule | answered | accuracy of answered | wrong shipped |
+|---|---|---|---|---|
+| DeepSeek judge | Jev ≥ 0.57 | 87% | 86% | 14/20 |
+| DeepSeek judge | Opus verifier ≥ 0.85 | 80% | 92% | 7/20 |
+| Opus judge | Jev ≥ 0.57 | 86% | 85% | 15/24 |
+| Opus judge | Opus verifier ≥ 0.85 | 80% | 93% | 6/24 |
+
+- **Gain:** +6.6 accuracy points over Jev, 95% CI [+2.3, +11.8] (DeepSeek judge); +8.8 [+3.8, +14.7] (Opus judge).
+- **Same answer rate:** when Jev answers as many holdout questions as the verifier, its accuracy is 86% (DeepSeek judge) and 84% (Opus judge). A stricter Jev cut-off buys little.
+- **Why the built set flattered Jev (likely, not measured):** its drafts were 93% correct and built from single rulings. On real questions the drafts are 76%–82% correct, and the questions combine several rules. Jev judges whether the draft fits the evidence; the verifier works the rules out itself, which is what these errors need.
+- **Not the answer to everything:** a DeepSeek V4 Pro verifier did not help, and re-asking the drafter with a second prompt flags few errors, because most errors repeat (`reports/live_disagreement.md`). The verifier must know the rules better than the drafter.
+- **Caveats:** holdout has only 20–24 wrong answers; the verifier's cut-off is unstable under resampling (holdout results are steady from 0.72 to 0.88); and both halves informed the choice of verifier, so a fresh batch of questions would confirm the gain.
+
 ## Using Jev: where to set the cut-off
+
+*Built eval set.* Since 2026-12-10 the deployed gate is the Opus verifier (*Live set* above); this Jev setting stays available with `mtg-gate gate --config config/jev_gate.json`.
 
 Rule: answer when the raw score is at least the cut-off, otherwise escalate. Each cut-off is chosen on dev (142 items) and applied unchanged to test (209 items, 93% correct with no gate). Brackets are bootstrap 95% CIs over test items. *Calibrated P* is the cut-off after the dev-fit Platt calibrator: the probability to show or log.
 
@@ -248,29 +282,42 @@ On dev the feature model is cross-fitted (out-of-fold), so its dev number is not
 - One generator, one retrieval setup and one prompt wording per gate; the gate question was not tuned per method.
 - Calibrators are fit on 142 dev items, which is enough for Platt's two parameters but makes isotonic jumpy.
 - Jev is a hosted, versioned model; results are for `jev-1.14.0` only.
+- The built eval set was easier than real questions; see *Live set* for how the ranking of gates changed there.
 
 ## Cost of this experiment
 
 | stage | USD |
 |---|---|
+| verify:live.v2 (claude-opus-5-5) | 5.0354 |
+| label:live.v2 (claude-opus-5-5) | 2.3899 |
+| run-pipeline:live.v2 (claude-sonnet-5-5) | 2.2096 |
+| label:live (claude-opus-5-5) | 2.1919 |
+| run-pipeline:live (claude-sonnet-5-5) | 2.0779 |
 | label:test (claude-opus-5-5) | 2.0065 |
 | build-eval (claude-sonnet-5-5) | 1.7734 |
 | run-pipeline:test (claude-sonnet-5-5) | 1.6304 |
 | label:dev (claude-opus-5-5) | 1.3539 |
 | run-pipeline:dev (claude-sonnet-5-5) | 1.1429 |
+| verify:live.v2 (deepseek-ai/DeepSeek-V4-Pro) | 0.7833 |
 | robustness:test (claude-sonnet-5-5) | 0.3894 |
+| label:live.v2 (deepseek-ai/DeepSeek-V4-Pro) | 0.2824 |
+| label:live (deepseek-ai/DeepSeek-V4-Pro) | 0.2643 |
 | label:dev (deepseek-ai/DeepSeek-V4-Pro) | 0.1962 |
+| gate (claude-sonnet-5-5) | 0.1515 |
 | robustness:test (jev-1.14.0) | 0.0569 |
 | robustness:test (meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo) | 0.0456 |
 | run-gates:jev:test (jev-1.14.0) | 0.0353 |
 | run-gates:logprob:test (meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo) | 0.0282 |
 | run-gates:jev:dev (jev-1.14.0) | 0.0247 |
+| run-gates:live.v2 (jev-1.14.0) | 0.0225 |
+| run-gates:live (jev-1.14.0) | 0.0223 |
 | run-gates:logprob:dev (meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo) | 0.0200 |
 | run-gates:logprob:dev (Qwen/Qwen3.5-9B) | 0.0046 |
+| gate (jev-1.14.0) | 0.0017 |
 | provider/model probes | 0.0008 |
 | run-gates:logprob:dev (Qwen/Qwen3-14B) | 0.0002 |
 | run-gates:logprob:dev (deepseek-ai/DeepSeek-V4-Flash-0731) | 0.0001 |
-| **total** | **8.7092** |
+| **total** | **24.1418** |
 
 ## Reproducing
 
@@ -284,6 +331,8 @@ mtg-gate run-gates --split dev  --gates jev && mtg-gate run-gates --split dev --
 mtg-gate run-gates --split test --gates nogate,random,oracle,crossenc,features
 mtg-gate run-gates --split test --gates jev && mtg-gate run-gates --split test --gates logprob  # paid
 mtg-gate robustness --split test           # paid
+mtg-gate live-eval                         # paid: live set drafts + Jev + judges
+mtg-gate live-verify                       # paid: Opus verifier on live drafts
 mtg-gate report                            # free: this file + figures
 ```
 

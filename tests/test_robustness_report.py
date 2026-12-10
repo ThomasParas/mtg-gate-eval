@@ -155,3 +155,27 @@ def test_find_point_and_config(tmp_path, monkeypatch):
     cfg = json.loads(TH.write_config(res, "target:0.98").read_text())
     assert cfg["threshold"] == 0.71 and cfg["model"] == "jev-1.14.0"
     assert cfg["operating_point"] == "target:0.98" and cfg["fit_on"] == "dev split only"
+
+
+def test_live_section_skipped_without_files_and_rendered_with_them(tmp_path, monkeypatch):
+    from mtg_gate.eval import live_verify as LV
+    monkeypatch.setattr(LV, "HALVES_PATH", tmp_path / "missing.jsonl")
+    assert RP.live_summary() is None          # the report still builds without live data
+
+    def J(acc):
+        g = {"coverage": 0.8, "accuracy": acc, "errors_answered": 7}
+        return {"tune": {"n": 104, "n_errors": 25, "base_accuracy": 0.76,
+                         "auroc_jev": 0.72, "auroc_verifier": 0.88},
+                "holdout": {"n": 112, "n_errors": 20, "base_accuracy": 0.82,
+                            "auroc_jev": 0.64, "auroc_verifier": 0.89,
+                            "jev": {**g, "coverage": 0.87, "accuracy": 0.856},
+                            "verifier": {**g, "accuracy": acc},
+                            "jev_matched_accuracy": 0.85, "gain": 0.066,
+                            "gain_ci": [0.023, 0.118]}}
+    L = {"n": 217, "n_tune": 104, "n_holdout": 113, "jev_cut": 0.57, "ver_cut": 0.85,
+         "judges": {"DeepSeek judge": J(0.922), "Opus judge": J(0.933)}}
+    lead, sec = RP.live_lines(L)
+    text = "\n".join(lead + sec)
+    assert "winner changes" in lead[0] and "92%" in lead[0] and "config/verify_gate.json" in lead[0]
+    assert "| DeepSeek judge | Opus verifier ≥ 0.85 | 80% | 92% | 7/20 |" in text
+    assert "[+2.3, +11.8]" in text and "76%–82% correct" in text
