@@ -56,6 +56,20 @@ All data is downloaded at build time by script and never committed.
 .venv/bin/pytest -m network      # checks against downloaded data
 ```
 
+## License
+
+This project's own code and write-ups are released under the [MIT License](LICENSE).
+
+The license does not cover third-party material the project uses or refers to:
+
+- **Magic: The Gathering** names, card text and Comprehensive Rules text belong to
+  Wizards of the Coast (see *Disclaimer*).
+- **Scryfall data** is downloaded at run time under Scryfall's terms and is not
+  redistributed here.
+- **Cranial Insertion** questions and answers are fetched at run time for private
+  evaluation only. Their text stays in the git-ignored `data/` directory; reports refer
+  to them only by id (e.g. `ci:4404:q9`).
+
 ## Disclaimer
 
 This is unofficial Fan Content permitted under the Wizards of the Coast Fan
