@@ -119,12 +119,20 @@ def cmd_make_items(args: argparse.Namespace) -> int:
 def cmd_run_pipeline(args: argparse.Namespace) -> int:
     from mtg_gate.eval.dataset import load_items
     from mtg_gate.llm import cost_usd
-    from mtg_gate.pipeline.run import RECORDS_DIR, run
+    from mtg_gate.pipeline.record import load_records
+    from mtg_gate.pipeline.run import RECORDS_DIR, record_prompt, run
 
     items = load_items(split=None if args.split == "all" else args.split)
     if args.limit:
         items = balanced_head(items, args.limit, key="source")
     out = RECORDS_DIR / f"{args.split}{'' if args.generate else '.evidence'}.jsonl"
+    if args.generate and out.exists():
+        old = {record_prompt(r) for r in load_records(out) if r.draft}
+        if old and old != {args.prompt}:
+            print(f"Refusing: {out} holds drafts made with prompt {sorted(old)}, and its labels and "
+                  f"gate scores belong to them. Pass --prompt {sorted(old)[0]} to reproduce them "
+                  f"(cached, free), or move the file aside first.")
+            return 2
     per, basis = measured_per_call(args.model, "run-pipeline")
     if per is None:
         per, basis = cost_usd(args.model, 6000, 1500), "static guess"
@@ -138,7 +146,7 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
         return 3
     budget = _budget(args, f"run-pipeline:{args.split}")
     recs = run(items, budget, out, generate=args.generate, k=args.k,
-               model=args.model, effort=args.effort)
+               model=args.model, effort=args.effort, prompt=args.prompt)
     n_cite = sum(len(r.draft.cited_rules) for r in recs if r.draft)
     n_valid = sum(sum(r.draft.cited_rules_valid) for r in recs if r.draft)
     print(f"Done: {len(recs)} records. {budget.summary()}")
@@ -525,6 +533,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
               f"({basis}) = est. ≤ ${est:.4f}")
     print(f"  config {cfg_path}: {cfg['operating_point']}, answer if raw p ≥ {cfg['threshold']}; "
           f"log -> {log}")
+    fitted = cfg.get("draft_prompt", "v1")
+    if items is not None and fitted != args.prompt:
+        print(f"  WARNING: this cut-off was fitted on prompt-{fitted} drafts; drafting now uses "
+              f"prompt {args.prompt}, on which Jev ranks answers less well (reports/live_v2.md). "
+              f"Treat the threshold as provisional until it is re-fitted.")
     if args.dry_run:
         return 0
     if _refuse_if_over(est, args):
@@ -533,7 +546,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     dg = DeployedGate.load(budget, cfg_path)
     if items is not None:
         from mtg_gate.pipeline.run import Pipeline
-        pipe = Pipeline(model=args.model, effort=args.effort)
+        pipe = Pipeline(model=args.model, effort=args.effort, prompt=args.prompt)
         recs = []
         for it in items:
             recs.append(pipe.answer(pipe.evidence(it), budget))
@@ -684,6 +697,13 @@ def _not_yet(stage: str):
     return run
 
 
+def _prompt_arg(p: argparse.ArgumentParser, extra: str = "") -> None:
+    from mtg_gate.pipeline.run import DEFAULT_PROMPT, PROMPTS
+    p.add_argument("--prompt", default=DEFAULT_PROMPT, choices=sorted(PROMPTS),
+                   help=f"drafting prompt version (default {DEFAULT_PROMPT}: explanation before "
+                        f"verdict; v1: verdict first){extra}")
+
+
 def _llm_args(p: argparse.ArgumentParser) -> None:
     from mtg_gate.llm import DEFAULT_MODEL
     p.add_argument("--model", default=DEFAULT_MODEL)
@@ -722,6 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("-k", type=int, default=8)
     r.add_argument("--no-generate", dest="generate", action="store_false",
                    help="evidence only (no API calls)")
+    _prompt_arg(r)
     _llm_args(r)
     r.set_defaults(func=cmd_run_pipeline)
 
@@ -788,6 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     ga.add_argument("--split", default="dev", choices=["dev", "test"],
                     help="gate data/records/<split>.jsonl when neither --question nor --records")
     ga.add_argument("--log", default="", help="decision log (default data/decisions/log.jsonl)")
+    _prompt_arg(ga)
     _llm_args(ga)
     ga.set_defaults(func=cmd_gate, max_cost=0.50)
 
@@ -813,8 +835,7 @@ def main(argv: list[str] | None = None) -> int:
     le = sub.add_parser("live-eval", help="draft, Jev-score and judge the live split (paid; "
                                          "resumes; one cap for all stages)")
     le.add_argument("--show", action="store_true", help="print draft/gold/score/labels per item")
-    le.add_argument("--prompt", default="v1", choices=["v1", "v2"],
-                    help="drafting prompt version; v2 (explanation before verdict) writes live.v2 files")
+    _prompt_arg(le, "; v1 reads/writes the original live files, v2 the live.v2 files")
     le.add_argument("--ids", help="file of item ids (one per line) to restrict the run to")
     _llm_args(le)
     le.set_defaults(func=cmd_live_eval, max_cost=0.25)

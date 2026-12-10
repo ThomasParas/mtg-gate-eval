@@ -26,7 +26,7 @@ Each stage caches its output under `data/` (gitignored) and can run on its own.
 | `mtg-gate fetch-data` | done | `data/raw/` downloads + `manifest.json`; `data/processed/{rules,cards}.jsonl`, `meta.json` |
 | `mtg-gate build-index` | done | `data/index/` (bge-small embeddings; BM25 rebuilt at load) |
 | `mtg-gate build-eval` | done (needs `ANTHROPIC_API_KEY`) | `data/eval/{candidates,items}.jsonl`, fallback set from Wizards rulings + CR examples |
-| `mtg-gate run-pipeline` | done (needs `ANTHROPIC_API_KEY`; `--no-generate` works offline) | `data/records/<split>.jsonl` |
+| `mtg-gate run-pipeline` | done (needs `ANTHROPIC_API_KEY`; `--no-generate` works offline; `--prompt v2` default, refuses to overwrite drafts made with another prompt) | `data/records/<split>.jsonl` |
 | `mtg-gate label` | built (judge needs `ANTHROPIC_API_KEY`; `--export-handcheck N` / `--audit` are free) | `data/labels/<split>.jsonl` (Opus 5.5 judge, `rubric-v1`), `handcheck_<split>.csv` (you fill `human_correct` y/n), `judge_audit_<split>.json` |
 | `mtg-gate run-gates` | built: nogate / random / oracle / features / crossenc run free; `logprob` (Llama 3.1 8B on DeepInfra) and `jev` (needs `TYPESAFE_API_KEY`) are paid and must be named in `--gates` | `data/gates/<split>/<gate>.<variant>.jsonl`, `results.json`, `reports/results_<split>.md` |
 | `mtg-gate review` | done (free, local only) | one-item-at-a-time page at http://127.0.0.1:8765 for the human audit; answers save into `data/labels/review_<split>.csv` |
@@ -35,7 +35,7 @@ Each stage caches its output under `data/` (gitignored) and can run on its own.
 | `mtg-gate gate` | done (paid: Jev on uncached records, plus a drafted answer for `--question`; `--dry-run` is free; default cap $0.50) | answer or escalate with `config/jev_gate.json`; every decision appended to `data/decisions/log.jsonl`. Escalates on no draft, gate error, or a provider model other than the pinned one; flags ~2% of answered questions for a spot check |
 | `mtg-gate gate-log` | done (free) | summary of logged decisions; `--review ID --answer y/n/?` records a human verdict in `data/decisions/reviews.jsonl`; `--export-labels PATH` writes reviewed items as new eval labels |
 | `mtg-gate live-fetch` | done (free; polite, cached) | recent Cranial Insertion rules Q&As with judge-written answers → `data/live/ci_questions.jsonl` (+ `ci_dropped.jsonl`); the site's text stays under the git-ignored `data/`. `live_source.build_set` fixes the article set and its tune/holdout split → `data/live/ci_set.jsonl` |
-| `mtg-gate live-eval` | done (paid: Sonnet drafts + Jev + Opus and DeepSeek judges; `--dry-run` is free; default cap $0.25) | drafts, scores and labels the live split, resuming: `data/records/live.jsonl`, `data/gates/live/jev.post.jsonl`, `data/labels/live[.<judge>].jsonl`. `label`/`review` accept `--split live` |
+| `mtg-gate live-eval` | done (paid: Sonnet drafts + Jev + Opus and DeepSeek judges; `--dry-run` is free; default cap $0.25) | drafts, scores and labels the live split, resuming. Default `--prompt v2` writes `data/records/live.v2.jsonl`, `data/gates/live.v2/jev.post.jsonl`, `data/labels/live.v2[.<judge>].jsonl`; `--prompt v1` uses the original `live` files. `label`/`review` accept `--split live` (v1 files) |
 | `mtg-gate report` | done (free; reads cached results) | `reports/report.md`, `reports/figures/*.png` |
 
 ## Data sources
@@ -63,3 +63,5 @@ Content Policy. Not approved/endorsed by Wizards. Portions of the materials
 used are property of Wizards of the Coast. ©Wizards of the Coast LLC.
 Card data is provided by Scryfall; this project is not produced by or endorsed
 by Scryfall.
+
+**Drafting prompt.** Since 2026-12-10 the default drafting prompt is `v2` (explanation first, verdict last): on the live set it lifted draft accuracy from 66% to 79% but cut Jev's AUROC from 0.83 to 0.69 (`reports/live_v2.md`). Dev/test results and `config/jev_gate.json` were produced with `v1`; `mtg-gate gate` warns that its cut-off is provisional until re-fitted on v2 drafts.

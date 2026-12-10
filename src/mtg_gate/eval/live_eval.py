@@ -16,19 +16,19 @@ from mtg_gate.eval.dataset import EvalItem, load_items
 from mtg_gate.gates.base import load_scores, scores_path, write_scores
 from mtg_gate.llm import Budget
 from mtg_gate.pipeline.record import PipelineRecord, load_records
-from mtg_gate.pipeline.run import RECORDS_DIR
+from mtg_gate.pipeline.run import DEFAULT_PROMPT, RECORDS_DIR
 
 SPLIT = "live"
 RECORDS_PATH = RECORDS_DIR / f"{SPLIT}.jsonl"
 
 
-def key(prompt: str = "v1") -> str:
+def key(prompt: str = DEFAULT_PROMPT) -> str:
     """File key for a drafting-prompt version: v1 keeps the original ``live`` files; later
     versions write beside them (``live.v2``) so earlier results are never overwritten."""
     return SPLIT if prompt == "v1" else f"{SPLIT}.{prompt}"
 
 
-def records_path(prompt: str = "v1"):
+def records_path(prompt: str = DEFAULT_PROMPT):
     return RECORDS_DIR / f"{key(prompt)}.jsonl"
 
 
@@ -41,19 +41,19 @@ class Todo:
     judge2: list[str]
 
 
-def _records(prompt: str = "v1") -> dict[str, PipelineRecord]:
+def _records(prompt: str = DEFAULT_PROMPT) -> dict[str, PipelineRecord]:
     p = records_path(prompt)
     return {r.item_id: r for r in load_records(p)} if p.exists() else {}
 
 
-def _labelled(model: str, prompt: str = "v1") -> set[str]:
+def _labelled(model: str, prompt: str = DEFAULT_PROMPT) -> set[str]:
     from mtg_gate.eval.labels import labels_path, load_labels
     if not labels_path(key(prompt), model).exists():
         return set()
     return {l.item_id for l in load_labels(key(prompt), model) if l.status != "judge_skipped"}
 
 
-def plan(limit: int = 0, prompt: str = "v1", ids: list[str] | None = None) -> Todo:
+def plan(limit: int = 0, prompt: str = DEFAULT_PROMPT, ids: list[str] | None = None) -> Todo:
     from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL
     k = key(prompt)
     items = load_items(split=SPLIT)
@@ -73,7 +73,7 @@ def plan(limit: int = 0, prompt: str = "v1", ids: list[str] | None = None) -> To
                 [i for i in ids if i not in j1], [i for i in ids if i not in j2])
 
 
-def run(todo: Todo, cap: float, model: str, effort: str, log=print, prompt: str = "v1") -> dict:
+def run(todo: Todo, cap: float, model: str, effort: str, log=print, prompt: str = DEFAULT_PROMPT) -> dict:
     from mtg_gate.eval.labels import (JUDGE_MODEL, SECOND_JUDGE_MODEL, judge, merge_labels,
                                       write_labels)
     from mtg_gate.gates.jev import JevGate
@@ -132,7 +132,7 @@ def run(todo: Todo, cap: float, model: str, effort: str, log=print, prompt: str 
     return {"spent": spent, "total": sum(spent.values()), "n_items": len(mine)}
 
 
-def pilot_view(ids: list[str], prompt: str = "v1") -> list[dict]:
+def pilot_view(ids: list[str], prompt: str = DEFAULT_PROMPT) -> list[dict]:
     """Side-by-side rows for a quick look: draft, gold, Jev score, both judges."""
     from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL, load_labels
     k = key(prompt)

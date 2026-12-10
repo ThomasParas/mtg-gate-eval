@@ -47,18 +47,18 @@ def test_plan_resumes(live, monkeypatch):
     monkeypatch.setattr(B, "GATES_DIR", live / "gates")
     monkeypatch.setattr(LE, "scores_path", lambda s, g, v: live / "gates" / s / f"{g}.{v}.jsonl")
     monkeypatch.setattr(LB, "LABELS_DIR", live / "labels")
-    t = LE.plan()
+    t = LE.plan(prompt="v1")
     assert len(t.draft) == len(t.score) == len(t.judge) == len(t.judge2) == 4
-    assert [i.id for i in LE.plan(limit=2).items] == ["ci:1:q0", "ci:1:q1"]
+    assert [i.id for i in LE.plan(limit=2, prompt="v1").items] == ["ci:1:q0", "ci:1:q1"]
     recs = [PipelineRecord("ci:1:q0", "Q0?", [], [], DraftAnswer("Yes", "b", [], []), {}),
             PipelineRecord("ci:1:q1", "Q1?", [], [], None, {"skipped": "refusal"})]
     (live / "live.jsonl").write_text("".join(r.to_json() + "\n" for r in recs))
-    t = LE.plan()
+    t = LE.plan(prompt="v1")
     assert t.draft == ["ci:1:q2", "ci:1:q3"]
     assert "ci:1:q1" not in t.score and "ci:1:q0" in t.score          # no draft: nothing to score
     LB.write_labels([LB.Label("ci:1:q0", "live", "judged", True, "high", False, "ok",
                               LB.RUBRIC_VERSION, LB.JUDGE_MODEL, None, {})], "live")
-    assert "ci:1:q0" not in LE.plan().judge and "ci:1:q0" in LE.plan().judge2
+    assert "ci:1:q0" not in LE.plan(prompt="v1").judge and "ci:1:q0" in LE.plan(prompt="v1").judge2
 
 
 def test_prompt_versions_keep_separate_files(live, monkeypatch):
@@ -71,7 +71,7 @@ def test_prompt_versions_keep_separate_files(live, monkeypatch):
     assert LE.records_path("v2") == live / "live.v2.jsonl"
     rec = PipelineRecord("ci:1:q0", "Q0?", [], [], DraftAnswer("Yes", "b", [], []), {})
     (live / "live.jsonl").write_text(rec.to_json() + "\n")        # v1 drafted q0 ...
-    assert "ci:1:q0" not in LE.plan().draft
+    assert "ci:1:q0" not in LE.plan(prompt="v1").draft
     assert "ci:1:q0" in LE.plan(prompt="v2").draft                 # ... v2 still has to
     assert [i.id for i in LE.plan(prompt="v2", ids=["ci:1:q3", "ci:1:q1"]).items] == ["ci:1:q1", "ci:1:q3"]
 
@@ -82,3 +82,21 @@ def test_v2_prompt_puts_explanation_before_verdict():
     assert list(schema["properties"])[:2] == ["explanation", "verdict"]
     assert system.index("explanation") < system.index("verdict")
     assert R.PROMPTS["v1"] == (R.GEN_SYSTEM, R.GEN_SCHEMA)          # v1 unchanged: caches stay valid
+
+
+def test_v2_is_default_and_old_records_count_as_v1():
+    from mtg_gate.pipeline import run as R
+    assert R.DEFAULT_PROMPT == "v2" and LE.key() == "live.v2"
+    assert R.record_prompt(PipelineRecord("x", "Q?", [], [], None, {}, meta={})) == "v1"
+    assert R.record_prompt(PipelineRecord("x", "Q?", [], [], None, {}, meta={"prompt": "v2"})) == "v2"
+
+
+def test_run_pipeline_refuses_to_overwrite_other_prompt(tmp_path, monkeypatch, capsys):
+    from mtg_gate import cli
+    from mtg_gate.pipeline import run as R
+    monkeypatch.setattr(R, "RECORDS_DIR", tmp_path)
+    rec = PipelineRecord("x", "Q?", [], [], DraftAnswer("Yes", "b", [], []), {})   # pre-option = v1
+    (tmp_path / "dev.jsonl").write_text(rec.to_json() + "\n")
+    assert cli.main(["run-pipeline", "--split", "dev", "--dry-run"]) == 2
+    assert "Refusing" in capsys.readouterr().out
+    assert cli.main(["run-pipeline", "--split", "dev", "--prompt", "v1", "--dry-run"]) == 0

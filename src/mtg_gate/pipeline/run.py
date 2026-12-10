@@ -56,6 +56,13 @@ GEN_SCHEMA_V2 = {
 }
 
 PROMPTS = {"v1": (GEN_SYSTEM, GEN_SCHEMA), "v2": (GEN_SYSTEM_V2, GEN_SCHEMA_V2)}
+# v2 became the default on 2026-12-10 (reports/live_v2.md). Records without a "prompt" in their
+# meta predate the option and were drafted with v1.
+DEFAULT_PROMPT = "v2"
+
+
+def record_prompt(rec: PipelineRecord) -> str:
+    return rec.meta.get("prompt", "v1")
 
 # A verdict + explanation + citations is a few hundred tokens; 4k leaves room for thinking
 # while capping a runaway at ~$0.04 instead of the ~$0.16 a 16k limit allowed in build-eval.
@@ -66,7 +73,7 @@ _RULE_NUM = re.compile(r"^\d{3}(\.\d+[a-z]?)?$")
 
 class Pipeline:
     def __init__(self, k: int = 8, model: str = DEFAULT_MODEL, effort: str = "medium",
-                 prompt: str = "v1"):
+                 prompt: str = DEFAULT_PROMPT):
         if prompt not in PROMPTS:
             raise ValueError(f"unknown prompt version {prompt!r}; known: {sorted(PROMPTS)}")
         self.prompt = prompt
