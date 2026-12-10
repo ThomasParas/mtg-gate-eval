@@ -4,8 +4,10 @@ Why: on live v2 drafts most wrong answers are *reproducible* — 34 of 46 reach 
 conclusion under prompt v1 and v2 (reports/live_disagreement.md) — so re-asking the drafting
 model can't expose them. The verifier is a different model, sees exactly what Jev sees
 (question, retrieved evidence, draft; never the gold answer), and must work the rules out
-itself *before* judging the draft (schema order: analysis, own conclusion, then verdict and
-probability — the same explanation-first lesson as drafting prompt v2).
+itself before judging the draft. It reasons internally (adaptive thinking at the given
+effort); the output carries only its own conclusion, a short rationale, a verdict and a
+probability. verify-v1 asked for a written step-by-step "analysis" field and Opus 5.5
+refused every call ("reasoning_extraction", 2026-12-10), so that is not requested.
 
 ``p_correct`` is the verifier's stated probability that the draft's conclusion is right,
 clamped to [0, 1]. Calls go through ``llm.structured_call``: cached on disk, budget-checked,
@@ -27,7 +29,7 @@ from mtg_gate.pipeline.record import PipelineRecord
 VERIFY_MODEL = "claude-opus-5-5"
 VERIFY_EFFORT = "medium"
 VERIFY_MAX_TOKENS = 8000
-VERIFY_VERSION = "verify-v1"
+VERIFY_VERSION = "verify-v2"
 
 SYSTEM = """You are a certified Magic: The Gathering rules judge reviewing someone else's answer.
 
@@ -35,26 +37,27 @@ You are given a rules question, rules text retrieved for it (it may be incomplet
 partly irrelevant; you may rely on your own knowledge of the current Comprehensive Rules and
 card Oracle text), and a DRAFT answer (a short verdict and an explanation).
 
-Work in this order:
-1. analysis: work through the question yourself from the rules and the cards' Oracle text,
-   step by step, before relying on the draft. Check the draft's key rules claims.
-2. own_conclusion: your own bottom-line answer to the question, in one or two sentences.
-3. draft_verdict: "correct" if the draft's bottom line matches the right answer and does not
-   rest on a false central rules claim; "incorrect" if it does not; "unsure" only if the
-   question cannot be settled from the rules (e.g. missing card text you do not know).
-   If the draft's verdict and explanation contradict each other, it is incorrect.
-4. p_correct: your probability (0 to 1) that the draft's bottom-line answer is correct.
-   Be calibrated: use values near 0 or 1 only when you are sure."""
+Decide the right answer yourself before relying on the draft, and check the draft's key
+rules claims. Then report:
+- own_conclusion: your own bottom-line answer to the question, in one or two sentences.
+- rationale: one or two sentences on the rule that decides it and where the draft goes
+  right or wrong.
+- draft_verdict: "correct" if the draft's bottom line matches the right answer and does not
+  rest on a false central rules claim; "incorrect" if it does not; "unsure" only if the
+  question cannot be settled from the rules (e.g. missing card text you do not know).
+  If the draft's verdict and explanation contradict each other, it is incorrect.
+- p_correct: your probability (0 to 1) that the draft's bottom-line answer is correct.
+  Be calibrated: use values near 0 or 1 only when you are sure."""
 
 SCHEMA = {
     "type": "object",
     "properties": {
-        "analysis": {"type": "string"},
         "own_conclusion": {"type": "string"},
+        "rationale": {"type": "string"},
         "draft_verdict": {"type": "string", "enum": ["correct", "incorrect", "unsure"]},
         "p_correct": {"type": "number"},
     },
-    "required": ["analysis", "own_conclusion", "draft_verdict", "p_correct"],
+    "required": ["own_conclusion", "rationale", "draft_verdict", "p_correct"],
     "additionalProperties": False,
 }
 
@@ -97,7 +100,7 @@ class VerifierGate:
         return GateResult(p, m.get("latency_ms", 0.0),
                           0.0 if r["cached"] else m.get("cost_usd"),
                           {"draft_verdict": d["draft_verdict"],
-                           "own_conclusion": d["own_conclusion"],
+                           "own_conclusion": d["own_conclusion"], "rationale": d["rationale"],
                            "model": self.model_version, "request_id": m.get("request_id"),
                            "output_tokens": m.get("output_tokens"), "cached": r["cached"],
                            "version": VERIFY_VERSION})

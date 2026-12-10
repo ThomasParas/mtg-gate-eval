@@ -22,7 +22,7 @@ def fake_call(p, verdict="correct", cached=False, calls=None):
     def call(**kw):
         if calls is not None:
             calls.append(kw)
-        return {"data": {"analysis": "a", "own_conclusion": "c", "draft_verdict": verdict,
+        return {"data": {"own_conclusion": "c", "rationale": "r", "draft_verdict": verdict,
                          "p_correct": p},
                 "meta": {"model": kw["model"], "request_id": "r", "cost_usd": 0.02,
                          "latency_ms": 5.0, "output_tokens": 900}, "cached": cached}
@@ -36,8 +36,9 @@ def test_gate_name_per_model():
 
 def test_schema_reasons_before_judging():
     props = list(V.SCHEMA["properties"])
-    assert props.index("analysis") < props.index("own_conclusion") < props.index("draft_verdict")
-    assert props[-1] == "p_correct"
+    assert props.index("own_conclusion") < props.index("draft_verdict") < props.index("p_correct")
+    # Opus refuses requests to write out its reasoning ("reasoning_extraction")
+    assert "analysis" not in props and "step by step" not in V.SYSTEM.lower()
 
 
 def test_prompt_never_contains_gold():
