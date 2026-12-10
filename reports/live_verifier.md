@@ -20,7 +20,8 @@ reproduce across prompts (`reports/live_disagreement.md`), so they need a check 
 - Full run: DeepSeek V4 Pro on the other 212 questions, $0.76 against a quote of $0.81.
 - Opus 5.5 on the 113 holdout questions: $2.49 against a quote of $2.67 (cap $3.15),
   about $0.022 per question.
-- Verifier work in total: $3.46. Project total: $21.78 of $25.
+- Opus 5.5 on the other 99 tune questions: $2.36 against a quote of about $2.30 (cap $2.90).
+- Verifier work in total: $5.82. Project total: $24.14 of $25.
 
 ## DeepSeek V4 Pro as verifier: no help
 
@@ -102,12 +103,57 @@ combined. 15/24 wrong answers shipped by Jev, 10/24 by Opus.
   agrees with Sonnet on those. A stronger verifier narrows the shared-error problem but
   doesn't remove it.
 
+## Opus cut-offs chosen on tune, read off holdout
+
+Opus then scored the whole tune half (104 questions). Cut-offs on its `p_correct` were
+chosen on tune, once with each judge's labels, and read off holdout unchanged.
+
+**It holds up on tune.** AUROC is 0.875 by DeepSeek-judge labels and 0.904 by Opus-judge
+labels (Jev: 0.725 / 0.722). The fixed "not incorrect" rule also beats Jev on tune: 84.8%
+vs 82.1% (DeepSeek judge), answering 88% vs 75%.
+
+**Holdout results, DeepSeek judge labels (n=112, 20 wrong):**
+
+| Rule | Chosen by | Answered | Accuracy of answered | Wrong shipped | Right escalated |
+|---|---|---|---|---|---|
+| Jev ≥ 0.57 (current) | — | 87% | 85.6% | 14/20 | 9 |
+| Opus doesn't say "incorrect" | fixed | 86% | 90.6% | 9/20 | 5 |
+| Opus p ≥ 0.72 | 85% target (DeepSeek labels), 90% target (Opus labels) | 84% | 91.5% | 8/20 | 6 |
+| Opus p ≥ 0.85 | 90% target (DeepSeek labels) | 80% | 92.2% | 7/20 | 9 |
+| Opus p ≥ 0.88 | 95% target (Opus labels) | 75% | 95.2% | 4/20 | 12 |
+| Opus p ≥ 0.96 | 95% target (DeepSeek labels) | 25% | 100% | 0/20 | 64 |
+
+Opus-judge labels give the same picture, about one point higher at each row: 91.6%,
+93.3%, 95.2%, 100%.
+
+**At the same answer rate, Opus beats Jev by 6–12 points:**
+
+| Questions answered (of 112–113) | Opus accuracy | Jev accuracy, same count |
+|---|---|---|
+| 94–95 | 91.5% | 85.1% |
+| 90 | 92.2% | 85.6% |
+| 84 | 95.2% | 85.7% |
+
+Below about 88% coverage, Jev's accuracy stays flat near 85%; tightening Jev doesn't buy
+accuracy. Opus's does.
+
+**Caveats.**
+- **The cut-offs themselves are unstable.** Bootstrapping tune puts the 90%-target cut-off
+  anywhere from 0.30 to 0.96. Holdout results are steady across 0.72–0.88, so the choice
+  in that band matters less than the exact number suggests.
+- **0.96 over-fits.** One extra point of target on tune drops coverage to 25%. Don't use it.
+- **Holdout is small.** 20 wrong answers; one more or fewer moves accuracy by about a
+  point. Gains over Jev have 95% ranges whose lower ends are +1.9 (p ≥ 0.72) to +4.5
+  (p ≥ 0.88) points.
+
+**Suggested operating point: Opus p ≥ 0.85.** It answers about 80% for about 92–93%
+accuracy, the middle of the stable band.
+
 ## What's left
 
-- **A stricter Opus cut-off.** AUROC 0.886 suggests a `p_correct` cut-off could trade
-  coverage for more accuracy. Choosing one honestly needs Opus scores on the tune half
-  (104 questions, about $2.30). Picking it on holdout would overfit.
 - **Cost per answered question.** The gate now costs a Sonnet draft plus an Opus check,
   about $0.022 extra per question, against Jev's near-zero cost.
+- **A fresh test set.** Both halves have now informed the choice of verifier. A new batch
+  of Cranial Insertion articles would confirm the gain without any reuse.
 
 Scores: `data/gates/live.v2/verify-*.post.jsonl` (git-ignored).
