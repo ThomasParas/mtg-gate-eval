@@ -42,7 +42,7 @@ def test_live_judge_prompt_has_gold_once_and_flags_drift(live):
 
 
 def test_plan_resumes(live, monkeypatch):
-    monkeypatch.setattr(LE, "RECORDS_PATH", live / "live.jsonl")
+    monkeypatch.setattr(LE, "RECORDS_DIR", live)
     from mtg_gate.gates import base as B
     monkeypatch.setattr(B, "GATES_DIR", live / "gates")
     monkeypatch.setattr(LE, "scores_path", lambda s, g, v: live / "gates" / s / f"{g}.{v}.jsonl")
@@ -59,3 +59,26 @@ def test_plan_resumes(live, monkeypatch):
     LB.write_labels([LB.Label("ci:1:q0", "live", "judged", True, "high", False, "ok",
                               LB.RUBRIC_VERSION, LB.JUDGE_MODEL, None, {})], "live")
     assert "ci:1:q0" not in LE.plan().judge and "ci:1:q0" in LE.plan().judge2
+
+
+def test_prompt_versions_keep_separate_files(live, monkeypatch):
+    monkeypatch.setattr(LE, "RECORDS_DIR", live)
+    from mtg_gate.gates import base as B
+    monkeypatch.setattr(B, "GATES_DIR", live / "gates")
+    monkeypatch.setattr(LE, "scores_path", lambda s, g, v: live / "gates" / s / f"{g}.{v}.jsonl")
+    monkeypatch.setattr(LB, "LABELS_DIR", live / "labels")
+    assert LE.key("v1") == "live" and LE.key("v2") == "live.v2"
+    assert LE.records_path("v2") == live / "live.v2.jsonl"
+    rec = PipelineRecord("ci:1:q0", "Q0?", [], [], DraftAnswer("Yes", "b", [], []), {})
+    (live / "live.jsonl").write_text(rec.to_json() + "\n")        # v1 drafted q0 ...
+    assert "ci:1:q0" not in LE.plan().draft
+    assert "ci:1:q0" in LE.plan(prompt="v2").draft                 # ... v2 still has to
+    assert [i.id for i in LE.plan(prompt="v2", ids=["ci:1:q3", "ci:1:q1"]).items] == ["ci:1:q1", "ci:1:q3"]
+
+
+def test_v2_prompt_puts_explanation_before_verdict():
+    from mtg_gate.pipeline import run as R
+    system, schema = R.PROMPTS["v2"]
+    assert list(schema["properties"])[:2] == ["explanation", "verdict"]
+    assert system.index("explanation") < system.index("verdict")
+    assert R.PROMPTS["v1"] == (R.GEN_SYSTEM, R.GEN_SCHEMA)          # v1 unchanged: caches stay valid

@@ -633,7 +633,11 @@ def cmd_live_eval(args: argparse.Namespace) -> int:
     from mtg_gate.gates.jev import JEV_MODEL
     from mtg_gate.llm import cost_usd
 
-    todo = LE.plan(args.limit)
+    from pathlib import Path
+    ids = None
+    if args.ids:
+        ids = [l.strip() for l in Path(args.ids).read_text().splitlines() if l.strip()]
+    todo = LE.plan(args.limit, prompt=args.prompt, ids=ids)
     if not todo.items:
         print("No live items: run `mtg-gate live-fetch` and build the set first.")
         return 1
@@ -647,7 +651,7 @@ def cmd_live_eval(args: argparse.Namespace) -> int:
               (f"judge {SECOND_JUDGE_MODEL}", len(todo.judge2),
                *per(SECOND_JUDGE_MODEL, "label", cost_usd(SECOND_JUDGE_MODEL, 1500, 400)))]
     est = sum(n * p for _, n, p, _ in stages)
-    print(f"Live split: {len(todo.items)} items. Still to do (cached work is skipped):")
+    print(f"Live split ({LE.key(args.prompt)}, prompt {args.prompt}): {len(todo.items)} items. Still to do (cached work is skipped):")
     for name, n, p, basis in stages:
         print(f"  {name:38s} {n:4d} × ${p:.4f} ({basis}) = ${n * p:.4f}")
     print(f"  estimate ≤ ${est:.4f} (cap ${args.max_cost:.2f})")
@@ -658,11 +662,11 @@ def cmd_live_eval(args: argparse.Namespace) -> int:
     from mtg_gate.llm import ledger_total, project_budget_usd
     print(f"  spend guard: run cap ${args.max_cost:.2f}; project ${ledger_total():.2f} of "
           f"${project_budget_usd():.2f} used")
-    res = LE.run(todo, args.max_cost, args.model, args.effort)
+    res = LE.run(todo, args.max_cost, args.model, args.effort, prompt=args.prompt)
     print(f"Spent ${res['total']:.4f} this run: "
           + ", ".join(f"{k} ${v:.4f}" for k, v in res["spent"].items()))
     if args.show:
-        print(LE.dump(LE.pilot_view([i.id for i in todo.items])))
+        print(LE.dump(LE.pilot_view([i.id for i in todo.items], prompt=args.prompt)))
     return 0
 
 
@@ -809,6 +813,9 @@ def main(argv: list[str] | None = None) -> int:
     le = sub.add_parser("live-eval", help="draft, Jev-score and judge the live split (paid; "
                                          "resumes; one cap for all stages)")
     le.add_argument("--show", action="store_true", help="print draft/gold/score/labels per item")
+    le.add_argument("--prompt", default="v1", choices=["v1", "v2"],
+                    help="drafting prompt version; v2 (explanation before verdict) writes live.v2 files")
+    le.add_argument("--ids", help="file of item ids (one per line) to restrict the run to")
     _llm_args(le)
     le.set_defaults(func=cmd_live_eval, max_cost=0.25)
 

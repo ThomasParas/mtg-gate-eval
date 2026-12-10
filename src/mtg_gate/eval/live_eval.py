@@ -22,6 +22,16 @@ SPLIT = "live"
 RECORDS_PATH = RECORDS_DIR / f"{SPLIT}.jsonl"
 
 
+def key(prompt: str = "v1") -> str:
+    """File key for a drafting-prompt version: v1 keeps the original ``live`` files; later
+    versions write beside them (``live.v2``) so earlier results are never overwritten."""
+    return SPLIT if prompt == "v1" else f"{SPLIT}.{prompt}"
+
+
+def records_path(prompt: str = "v1"):
+    return RECORDS_DIR / f"{key(prompt)}.jsonl"
+
+
 @dataclass
 class Todo:
     items: list[EvalItem]
@@ -31,34 +41,39 @@ class Todo:
     judge2: list[str]
 
 
-def _records() -> dict[str, PipelineRecord]:
-    return {r.item_id: r for r in load_records(RECORDS_PATH)} if RECORDS_PATH.exists() else {}
+def _records(prompt: str = "v1") -> dict[str, PipelineRecord]:
+    p = records_path(prompt)
+    return {r.item_id: r for r in load_records(p)} if p.exists() else {}
 
 
-def _labelled(model: str) -> set[str]:
+def _labelled(model: str, prompt: str = "v1") -> set[str]:
     from mtg_gate.eval.labels import labels_path, load_labels
-    if not labels_path(SPLIT, model).exists():
+    if not labels_path(key(prompt), model).exists():
         return set()
-    return {l.item_id for l in load_labels(SPLIT, model) if l.status != "judge_skipped"}
+    return {l.item_id for l in load_labels(key(prompt), model) if l.status != "judge_skipped"}
 
 
-def plan(limit: int = 0) -> Todo:
+def plan(limit: int = 0, prompt: str = "v1", ids: list[str] | None = None) -> Todo:
     from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL
+    k = key(prompt)
     items = load_items(split=SPLIT)
+    if ids:
+        want = set(ids)
+        items = [i for i in items if i.id in want]
     if limit:
         items = items[:limit]
-    recs = _records()
-    scored = ({r.item_id for r in load_scores(SPLIT, "jev", "post")}
-              if scores_path(SPLIT, "jev", "post").exists() else set())
+    recs = _records(prompt)
+    scored = ({r.item_id for r in load_scores(k, "jev", "post")}
+              if scores_path(k, "jev", "post").exists() else set())
     ids = [i.id for i in items]
-    j1, j2 = _labelled(JUDGE_MODEL), _labelled(SECOND_JUDGE_MODEL)
+    j1, j2 = _labelled(JUDGE_MODEL, prompt), _labelled(SECOND_JUDGE_MODEL, prompt)
     no_draft = {i for i in ids if i in recs and recs[i].draft is None}
     return Todo(items, [i for i in ids if i not in recs],
                 [i for i in ids if i not in scored and i not in no_draft],
                 [i for i in ids if i not in j1], [i for i in ids if i not in j2])
 
 
-def run(todo: Todo, cap: float, model: str, effort: str, log=print) -> dict:
+def run(todo: Todo, cap: float, model: str, effort: str, log=print, prompt: str = "v1") -> dict:
     from mtg_gate.eval.labels import (JUDGE_MODEL, SECOND_JUDGE_MODEL, judge, merge_labels,
                                       write_labels)
     from mtg_gate.gates.jev import JevGate
@@ -67,22 +82,24 @@ def run(todo: Todo, cap: float, model: str, effort: str, log=print) -> dict:
 
     spent = {}
 
+    k, out = key(prompt), records_path(prompt)
+
     def budget(stage):
         left = cap - sum(spent.values())
-        return Budget(max_usd=max(left, 0.0), stage=f"{stage}:{SPLIT}")
+        return Budget(max_usd=max(left, 0.0), stage=f"{stage}:{k}")
 
     by_id = {i.id: i for i in todo.items}
-    recs = _records()
+    recs = _records(prompt)
 
     # 1. drafts
     if todo.draft:
         b = budget("run-pipeline")
-        pipe = Pipeline(model=model, effort=effort)
+        pipe = Pipeline(model=model, effort=effort, prompt=prompt)
         for n, iid in enumerate(todo.draft, 1):
             rec = pipe.answer(pipe.evidence(by_id[iid]), b)
             recs[iid] = rec
-            RECORDS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            RECORDS_PATH.write_text("".join(r.to_json() + "\n" for r in recs.values()))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("".join(r.to_json() + "\n" for r in recs.values()))
             b.item_done(paid=not rec.meta.get("cached"), remaining=len(todo.draft) - n)
         spent["draft"] = b.spent_usd
         log(f"  drafts: {len(todo.draft)} ({b.summary()})")
@@ -92,36 +109,37 @@ def run(todo: Todo, cap: float, model: str, effort: str, log=print) -> dict:
     to_score = [recs[i] for i in todo.score if i in recs and recs[i].draft is not None]
     if to_score:
         b = budget("run-gates")
-        old = (load_scores(SPLIT, "jev", "post")
-               if scores_path(SPLIT, "jev", "post").exists() else [])
-        new = score_records(JevGate("post", b), to_score, SPLIT, "post")
+        old = (load_scores(k, "jev", "post")
+               if scores_path(k, "jev", "post").exists() else [])
+        new = score_records(JevGate("post", b), to_score, k, "post")
         keep = {r.item_id: r for r in old}
         keep.update({r.item_id: r for r in new})
-        write_scores(list(keep.values()), SPLIT, "jev", "post")
+        write_scores(list(keep.values()), k, "jev", "post")
         spent["jev"] = b.spent_usd
         log(f"  jev: {len(new)} scored ({b.summary()})")
 
     # 3-4. judges
-    for key, mdl, ids in (("judge", JUDGE_MODEL, todo.judge),
+    for stage, mdl, ids in (("judge", JUDGE_MODEL, todo.judge),
                           ("judge2", SECOND_JUDGE_MODEL, todo.judge2)):
         rs = [recs[i] for i in ids if i in recs]
         if not rs:
             continue
         b = budget("label")
-        labs = judge(by_id, rs, SPLIT, b, model=mdl, effort="medium")
-        write_labels(merge_labels(SPLIT, labs, mdl), SPLIT, mdl)
-        spent[key] = b.spent_usd
+        labs = judge(by_id, rs, k, b, model=mdl, effort="medium")
+        write_labels(merge_labels(k, labs, mdl), k, mdl)
+        spent[stage] = b.spent_usd
         log(f"  {mdl}: {len(labs)} judged ({b.summary()})")
     return {"spent": spent, "total": sum(spent.values()), "n_items": len(mine)}
 
 
-def pilot_view(ids: list[str]) -> list[dict]:
+def pilot_view(ids: list[str], prompt: str = "v1") -> list[dict]:
     """Side-by-side rows for a quick look: draft, gold, Jev score, both judges."""
     from mtg_gate.eval.labels import JUDGE_MODEL, SECOND_JUDGE_MODEL, load_labels
-    recs = _records()
-    sc = {r.item_id: r.p_correct for r in load_scores(SPLIT, "jev", "post")}
-    l1 = {l.item_id: l for l in load_labels(SPLIT, JUDGE_MODEL)}
-    l2 = {l.item_id: l for l in load_labels(SPLIT, SECOND_JUDGE_MODEL)}
+    k = key(prompt)
+    recs = _records(prompt)
+    sc = {r.item_id: r.p_correct for r in load_scores(k, "jev", "post")}
+    l1 = {l.item_id: l for l in load_labels(k, JUDGE_MODEL)}
+    l2 = {l.item_id: l for l in load_labels(k, SECOND_JUDGE_MODEL)}
     items = {i.id: i for i in load_items(split=SPLIT)}
     out = []
     for i in ids:

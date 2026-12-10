@@ -34,6 +34,29 @@ GEN_SCHEMA = {
     "additionalProperties": False,
 }
 
+# v2: reason first, verdict last. The live audit (reports/live_audit.md) found many v1 drafts
+# whose up-front verdict contradicted the conclusion their own explanation reached.
+GEN_SYSTEM_V2 = """You are a Magic: The Gathering rules judge assistant. Answer the player's question
+using the evidence provided (card Oracle text, official rulings, Comprehensive Rules excerpts)
+and your knowledge of the rules. Cite Comprehensive Rules numbers (e.g. "702.19b") that support
+the answer; cite only rule numbers you are confident exist. First write a concise explanation
+that works through the rules to a conclusion. Then give the verdict: a short bottom line
+(e.g. "Yes", "No", "2", "The active player") that states exactly the conclusion your
+explanation reached, phrased as a direct answer to the question asked."""
+
+GEN_SCHEMA_V2 = {
+    "type": "object",
+    "properties": {
+        "explanation": {"type": "string"},
+        "verdict": {"type": "string"},
+        "cited_rules": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["explanation", "verdict", "cited_rules"],
+    "additionalProperties": False,
+}
+
+PROMPTS = {"v1": (GEN_SYSTEM, GEN_SCHEMA), "v2": (GEN_SYSTEM_V2, GEN_SCHEMA_V2)}
+
 # A verdict + explanation + citations is a few hundred tokens; 4k leaves room for thinking
 # while capping a runaway at ~$0.04 instead of the ~$0.16 a 16k limit allowed in build-eval.
 GEN_MAX_TOKENS = 4000
@@ -42,7 +65,11 @@ _RULE_NUM = re.compile(r"^\d{3}(\.\d+[a-z]?)?$")
 
 
 class Pipeline:
-    def __init__(self, k: int = 8, model: str = DEFAULT_MODEL, effort: str = "medium"):
+    def __init__(self, k: int = 8, model: str = DEFAULT_MODEL, effort: str = "medium",
+                 prompt: str = "v1"):
+        if prompt not in PROMPTS:
+            raise ValueError(f"unknown prompt version {prompt!r}; known: {sorted(PROMPTS)}")
+        self.prompt = prompt
         self.cards = CardIndex.load(CARDS_PATH)
         self.retriever = Retriever()
         self.k, self.model, self.effort = k, model, effort
@@ -83,7 +110,8 @@ class Pipeline:
     def answer(self, rec: PipelineRecord, budget: Budget) -> PipelineRecord:
         user = f"Question: {rec.question}\n\nEvidence:\n{rec.evidence_text()}"
         try:
-            out = structured_call(system=GEN_SYSTEM, user=user, schema=GEN_SCHEMA, budget=budget,
+            system, schema = PROMPTS[self.prompt]
+            out = structured_call(system=system, user=user, schema=schema, budget=budget,
                                   model=self.model, effort=self.effort,
                                   max_tokens=GEN_MAX_TOKENS, est_output_tokens=1500)
         except Skipped as e:
@@ -98,6 +126,7 @@ class Pipeline:
         rec.draft = DraftAnswer(d["verdict"], d["explanation"], cited, valid)
         rec.meta["generator"] = out["meta"]
         rec.meta["cached"] = out["cached"]
+        rec.meta["prompt"] = self.prompt
         return rec
 
 
